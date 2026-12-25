@@ -19,4 +19,3 @@ JDK 17, Android SDK 35 and Gradle 8.9 are required.
 Run gradle :app:assembleDebug from the repository root.
 
 Do not upload the original Aolon app or personal data to the repository.
-"# AolonFaceStudio" 
