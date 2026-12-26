@@ -26,7 +26,7 @@ public class MainActivity extends Activity {
     private int probeStage=0;
     private BluetoothGattCharacteristic probeTx;
     private final Runnable probeTimeout=()->{
-        if(probeStage>0 && probeStage<6){
+        if((probeStage>0 && probeStage<6)||probeStage==7){
             probeLog("Probe timed out; disconnecting to clear pending operations.");
             closeGatt();
             setStatus("Protocol test timed out. Reconnect before trying again.");
@@ -54,10 +54,11 @@ public class MainActivity extends Activity {
         root.addView(text("Watch face file inspector",25,WHITE));
         root.addView(text("Checks the 24-byte header, payload length, 466 × 466 dimensions and CRC32. A passing file is not proof that installation is safe.",14,MUTED));
         root.addView(button("Inspect .bin watch face",()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,BIN);}));
-        root.addView(text("Bluetooth explorer",25,WHITE)); root.addView(text("Discover services on your own watch. This tool does not send watch-face or firmware commands.",14,MUTED));
+        root.addView(text("Bluetooth explorer",25,WHITE)); root.addView(text("Discover services on your own watch. Read-only protocol queries only; no watch face or firmware files are written.",14,MUTED));
         root.addView(button("Scan nearby BLE devices",this::startScan)); root.addView(button("Stop scan / disconnect",()->{stopScan("Stopped.");closeGatt();}));
         status=text("Not connected.",14,MINT); root.addView(status);
         root.addView(button("Test GTR 3 protocol",this::startProbe));
+        root.addView(button("Query watch face capabilities",this::queryDial));
         LinearLayout list=new LinearLayout(this); list.setOrientation(1); root.addView(list);
         deviceRows=new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,names){@Override public void notifyDataSetChanged(){super.notifyDataSetChanged();list.removeAllViews();for(int i=0;i<names.size();i++){final int n=i;list.addView(button(names.get(i),()->connect(n)));}}};
         reportView=text("No service report yet.",12,MUTED); reportView.setTextIsSelectable(true);root.addView(reportView);
@@ -121,7 +122,14 @@ public class MainActivity extends Activity {
         }
         @Override public void onCharacteristicWrite(BluetoothGatt g,BluetoothGattCharacteristic c,int code){
             final UUID id=c.getUuid();
-            runOnUiThread(()->{if(g!=gatt||probeStage!=4||!id.equals(shortUuid(0x33f1)))return;
+            runOnUiThread(()->{
+                if(g!=gatt||!id.equals(shortUuid(0x33f1)))return;
+                if(probeStage==7){
+                    if(code!=BluetoothGatt.GATT_SUCCESS){failProbe("Dial query write failed: "+code);return;}
+                    probeLog("26 01 write acknowledged; waiting for dial configuration.");
+                    return;
+                }
+                if(probeStage!=4)return;
                 if(code!=BluetoothGatt.GATT_SUCCESS){failProbe("A1 write failed: "+code);return;}
                 probeStage=5;probeLog("A1 write acknowledged; waiting for firmware reply.");
             });
@@ -197,7 +205,12 @@ public class MainActivity extends Activity {
     }
     private void receiveVersionProbe(BluetoothGatt g,UUID id,byte[] value){
         runOnUiThread(()->{
-            if(g!=gatt||(probeStage!=4&&probeStage!=5)||!id.equals(shortUuid(0x33f2))||
+            if(g!=gatt)return;
+            if(probeStage==7&&(id.equals(shortUuid(0x33f2))||id.equals(shortUuid(0x34f2)))){
+                receiveDial(id,value);
+                return;
+            }
+            if((probeStage!=4&&probeStage!=5)||!id.equals(shortUuid(0x33f2))||
                     value.length<2||(value[0]&255)!=0xa1)return;
             StringBuilder hex=new StringBuilder(),ascii=new StringBuilder();
             for(int i=0;i<value.length;i++){
@@ -206,9 +219,50 @@ public class MainActivity extends Activity {
             }
             probeLog("RX 33F2: "+hex.toString().trim());
             probeLog("Firmware text: "+ascii);
-            probeStage=6;handler.removeCallbacks(probeTimeout);
-            setStatus("Firmware query replied. Compare firmware text with watch version.");
+            boolean matches="AB503AV001161".contentEquals(ascii);
+            probeStage=matches?6:9;handler.removeCallbacks(probeTimeout);
+            setStatus(matches?"Firmware verified. Tap Query watch face capabilities.":"Firmware differs from tested GTR 3. Dial query disabled.");
         });
+    }
+    @SuppressWarnings("deprecation")
+    private void queryDial(){
+        if(!permitted()||gatt==null||!gattReady||probeStage!=6){
+            setStatus("Connect and pass the firmware test first. Reconnect to repeat a dial query.");return;
+        }
+        try{
+            probeStage=7;
+            probeLog("\nDial capability query only (no file transfer).");
+            probeTx.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+            probeTx.setValue(new byte[]{0x26,0x01});
+            probeLog("TX 33F1: 26 01");
+            setStatus("Waiting for dial configuration...");
+            handler.postDelayed(probeTimeout,10000);
+            if(!gatt.writeCharacteristic(probeTx))failProbe("Dial query could not start.");
+        }catch(Exception e){failProbe("Dial query error: "+e.getMessage());}
+    }
+    private void receiveDial(UUID id,byte[] value){
+        if(value.length==0||(value[0]&255)!=0x26)return;
+        StringBuilder hex=new StringBuilder();
+        for(byte b:value)hex.append(String.format(Locale.US,"%02X ",b&255));
+        probeLog("RX "+(id.equals(shortUuid(0x33f2))?"33F2":"34F2")+": "+hex.toString().trim());
+        if(value.length<2||(value[1]&255)!=1)return;
+        handler.removeCallbacks(probeTimeout);
+        probeStage=8;
+        if(value.length<16){
+            setStatus("Short dial reply. Copy the report for analysis.");return;
+        }
+        java.nio.ByteBuffer b=java.nio.ByteBuffer.wrap(value).order(java.nio.ByteOrder.BIG_ENDIAN);
+        long dialId=Integer.toUnsignedLong(b.getInt(2));
+        int w=Short.toUnsignedInt(b.getShort(6)),h=Short.toUnsignedInt(b.getShort(8));
+        long maxBytes=Integer.toUnsignedLong(b.getInt(11));
+        probeLog("Candidate dial number: "+dialId);
+        probeLog("Candidate resolution: "+w+" x "+h);
+        probeLog("Candidate screen type: "+(value[10]&255));
+        probeLog("Candidate max data size: "+maxBytes+" bytes");
+        probeLog("Candidate compatibility level: "+(value[15]&255));
+        if(value.length>=18)probeLog("Candidate corner angle: "+(value[17]&255));
+        probeLog("Decoded using related-device protocol; verify raw response. No file sent.");
+        setStatus("Dial configuration replied. Copy service report.");
     }
     private void closeGatt(){handler.removeCallbacks(gattTimeout);handler.removeCallbacks(probeTimeout);gattReady=false;probeStage=0;probeTx=null;BluetoothGatt old=gatt;gatt=null;if(old!=null){try{old.disconnect();}catch(Exception ignored){}try{old.close();}catch(Exception ignored){}}}
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==BT_PERMS){if(permitted())startScan();else setStatus("Bluetooth permission is required to scan.");}}
