@@ -29,7 +29,8 @@ public class MainActivity extends Activity {
     private int negotiatedMtu=23;
     private long dialCapacity=0;
     private boolean dialCompatible=false, dialQueryWritten=false;
-    private byte[] selectedDial;
+    private byte[] selectedDial, customBase;
+    private boolean generatedSelected=false;
     private long selectedDialId;
     private TextView selectedDialView, transferView;
     private ProgressBar transferProgress;
@@ -47,7 +48,7 @@ public class MainActivity extends Activity {
     };
     private boolean scanning=false; private FaceView face; private Bitmap background; private TextView status, reportView;
     private ArrayAdapter<String> deviceRows; private int preset=0; private boolean sample=true;
-    private static final int PHOTO=10, SAVE=11, BT_PERMS=12, BT_ON=13, BIN=14, SELECT_DIAL=15;
+    private static final int PHOTO=10, SAVE=11, BT_PERMS=12, BT_ON=13, BIN=14, SELECT_DIAL=15, SAVE_CUSTOM=16;
     private final Runnable scanTimeout=()->stopScan("Scan finished. Select your watch below.");
     private final Runnable gattTimeout=()->{ closeGatt(); setStatus("Connection timed out. Try closing the companion app first."); };
     @Override public void onCreate(Bundle saved){super.onCreate(saved); getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
@@ -72,9 +73,12 @@ public class MainActivity extends Activity {
         status=text("Not connected.",14,MINT); root.addView(status);
         root.addView(button("Test GTR 3 protocol",this::startProbe));
         root.addView(button("Query watch face capabilities",this::queryDial));
-        root.addView(text("Experimental watch face installer (v0.5)",25,WHITE));
+        root.addView(text("Watch face installer (v0.6)",25,WHITE));
         root.addView(text("Only the two original GTR 3 samples are accepted. Installing may erase the current downloadable dial; use the official Aolon app to restore it if needed.",14,MUTED));
         root.addView(button("Select original .bin watch face",this::pickDial));
+        root.addView(text("Custom background: select original 22308001.bin, choose a photo or preset above, then generate. Original moving elements and thumbnail are retained; the top preview only shows a sample clock.",14,MUTED));
+        root.addView(button("Generate custom background dial",this::generateCustomDial));
+        root.addView(button("Export generated .bin",this::exportCustomDial));
         selectedDialView=text("No file selected.",14,MUTED);root.addView(selectedDialView);
         installDialButton=button("Install Watch Face (experimental)",this::confirmDialInstall);
         root.addView(installDialButton);installDialButton.setEnabled(false);
@@ -96,7 +100,7 @@ public class MainActivity extends Activity {
         int[][] colors={{0xff090d14,0xff273445},{0xff061b2c,0xff087c88},{0xff200b1d,0xffa43b32}};p.setShader(new RadialGradient(233,165,340,colors[preset][1],colors[preset][0],Shader.TileMode.CLAMP));c.drawRect(0,0,466,466,p);p.setShader(null);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2);p.setColor(0x6679e2ca);for(int i=0;i<60;i++){double a=i*Math.PI/30;float r=i%5==0?192:207;c.drawLine(233+(float)Math.sin(a)*r,233+(float)Math.cos(a)*r,233+(float)Math.sin(a)*218,233+(float)Math.cos(a)*218,p);} }
     private Bitmap render(){Bitmap b=Bitmap.createBitmap(466,466,Bitmap.Config.ARGB_8888);paintBackground(new Canvas(b));return b;}
     private class FaceView extends View{Paint p=new Paint(3);FaceView(){super(MainActivity.this);}@Override protected void onDraw(Canvas c){super.onDraw(c);float size=Math.min(getWidth(),getHeight())-dp(12); if(size<=0)return;c.save();c.translate((getWidth()-size)/2,(getHeight()-size)/2);c.scale(size/466,size/466);Path clip=new Path();clip.addCircle(233,233,231,Path.Direction.CW);c.clipPath(clip);paintBackground(c);if(sample){p.setColor(0xffffffff);p.setTextAlign(Paint.Align.CENTER);p.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));p.setTextSize(94);p.setShadowLayer(6,1,2,0xff000000);c.drawText("10:08",233,250,p);p.setTextSize(23);c.drawText("FRI 25",233,293,p);p.clearShadowLayer();}c.restore();}}
-    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==BT_ON){if(result==RESULT_OK)startScan();return;}if(result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();try{if(req==SELECT_DIAL){loadDial(uri);return;}if(req==BIN){inspectBin(uri);return;}if(req==PHOTO){BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}if(o.outWidth<=0||o.outHeight<=0)throw new IOException("Unsupported image");o.inJustDecodeBounds=false;o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1800)o.inSampleSize*=2;try(InputStream in=getContentResolver().openInputStream(uri)){Bitmap b=BitmapFactory.decodeStream(in,null,o);if(b==null)throw new IOException("Unsupported image");background=b;face.invalidate();}}else if(req==SAVE){try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null||!render().compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Unable to save");}Toast.makeText(this,"Background saved",Toast.LENGTH_LONG).show();}}catch(Exception e){Toast.makeText(this,"Image error: "+e.getMessage(),Toast.LENGTH_LONG).show();}}
+    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==BT_ON){if(result==RESULT_OK)startScan();return;}if(result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();try{if(req==SAVE_CUSTOM){if(!generatedSelected||selectedDial==null||customBase==null)throw new IOException("Generate a custom dial first");CustomDial.validateGenerated(customBase,selectedDial);try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("Cannot save");out.write(selectedDial);}Toast.makeText(this,"Custom BIN saved",Toast.LENGTH_LONG).show();return;}if(req==SELECT_DIAL){loadDial(uri);return;}if(req==BIN){inspectBin(uri);return;}if(req==PHOTO){BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}if(o.outWidth<=0||o.outHeight<=0)throw new IOException("Unsupported image");o.inJustDecodeBounds=false;o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1800)o.inSampleSize*=2;try(InputStream in=getContentResolver().openInputStream(uri)){Bitmap b=BitmapFactory.decodeStream(in,null,o);if(b==null)throw new IOException("Unsupported image");background=b;face.invalidate();}}else if(req==SAVE){try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null||!render().compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Unable to save");}Toast.makeText(this,"Background saved",Toast.LENGTH_LONG).show();}}catch(Exception e){Toast.makeText(this,"Image error: "+e.getMessage(),Toast.LENGTH_LONG).show();}}
     private void inspectBin(Uri uri){
         String result;
         try(InputStream in=getContentResolver().openInputStream(uri)){
@@ -321,7 +325,7 @@ public class MainActivity extends Activity {
         i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,SELECT_DIAL);
     }
     private void loadDial(Uri uri){
-        selectedDial=null;selectedDialId=0;
+        selectedDial=null;selectedDialId=0;customBase=null;generatedSelected=false;
         try(InputStream in=getContentResolver().openInputStream(uri)){
             if(in==null)throw new IOException("Cannot open file");
             ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[8192];int n;
@@ -333,6 +337,7 @@ public class MainActivity extends Activity {
             byte[] data=out.toByteArray();
             selectedDialId=DialTransfer.validateOriginal(data);
             selectedDial=data;
+            if(selectedDialId==22308001L)customBase=data.clone();
             selectedDialView.setText(selectedDialId+".bin · "+data.length+" bytes · original SHA-256 verified");
             transferView.setText("File validated. Run both watch queries before installing.");
             transferProgress.setProgress(0);
@@ -341,12 +346,34 @@ public class MainActivity extends Activity {
         }
         refreshInstall();
     }
+    private void generateCustomDial(){
+        if(transferBusy()){setStatus("Transfer active.");return;}
+        if(customBase==null){setStatus("Select the original 22308001.bin first.");return;}
+        try{
+            Bitmap bitmap=render();
+            int[] pixels=new int[466*466];
+            try{bitmap.getPixels(pixels,0,466,0,0,466,466);}finally{bitmap.recycle();}
+            byte[] generated=CustomDial.make(customBase,pixels);
+            selectedDial=generated;selectedDialId=22308001L;generatedSelected=true;
+            selectedDialView.setText("Generated custom dial · "+generated.length+" bytes · structural checks passed");
+            transferProgress.setProgress(0);
+            transferView.setText("Custom background ready. Hardware compatibility is experimental. Run both watch queries before installing.");
+            refreshInstall();
+            setStatus("Custom BIN generated. Original dynamic elements retained.");
+        }catch(Exception e){setStatus("Custom generation failed: "+e.getMessage());}
+    }
+    private void exportCustomDial(){
+        if(transferBusy()||!generatedSelected||selectedDial==null){setStatus("Generate a custom dial first; no active transfer.");return;}
+        Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("application/octet-stream");
+        i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"22308001-custom.bin");
+        startActivityForResult(i,SAVE_CUSTOM);
+    }
     private void confirmDialInstall(){
         if(!installDialButton.isEnabled()||transferBusy())return;
         final BluetoothGatt expected=gatt;
         final byte[] file=selectedDial;
-        new AlertDialog.Builder(this).setTitle("Install original watch face?")
-            .setMessage("Experimental transfer of "+selectedDialId+".bin. This can erase the current downloadable watch face. A failure may leave the dial blank. Keep the watch charged, nearby, and the official Aolon app closed. You may need that app to restore the face.")
+        new AlertDialog.Builder(this).setTitle(generatedSelected?"Install generated custom watch face?":"Install original watch face?")
+            .setMessage((generatedSelected?"First-generation custom binary; rendering is untested. ":"")+"Experimental transfer of "+selectedDialId+".bin. This can erase the current downloadable watch face. A failure may leave the dial blank. Keep the watch charged, nearby, and the official Aolon app closed. You may need that app to restore the face.")
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Install",(d,w)->{
                 if(gatt==expected&&selectedDial==file&&installDialButton.isEnabled())beginDialInstall();
@@ -363,7 +390,7 @@ public class MainActivity extends Activity {
                 (data.getProperties()&BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)==0){
             setStatus("Required write channels missing; nothing sent.");return;
         }
-        try{DialTransfer.validateOriginal(selectedDial);}catch(Exception e){setStatus("Original file check failed; nothing sent.");return;}
+        try{if(generatedSelected)CustomDial.validateGenerated(customBase,selectedDial);else DialTransfer.validateOriginal(selectedDial);}catch(Exception e){setStatus("File check failed; nothing sent: "+e.getMessage());return;}
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         uploader=new DialTransfer(selectedDial,negotiatedMtu,new DialTransfer.Host(){
             @Override public boolean write(boolean bulk,byte[] packet){
