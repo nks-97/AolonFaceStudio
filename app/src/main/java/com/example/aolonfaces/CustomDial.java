@@ -71,6 +71,14 @@ final class CustomDial {
         }
         void merge(Run next){n+=next.n;r+=next.r;g+=next.g;b+=next.b;}
     }
+    // Standalone PA header: write the observed fields, not a vendor resource.
+    static byte[] generateBackground(int[] pixels)throws IOException{
+        require(pixels!=null&&pixels.length==SIDE*SIDE,"Expected 466 x 466 pixels");
+        byte[] header=new byte[16];
+        header[0]=0x50;header[1]=0x41;header[3]=1;
+        put16(header,4,SIDE);put16(header,6,SIDE);header[9]=2;
+        return encodeBackground(header,0,pixels);
+    }
     private static byte[] encodeBackground(byte[] original,int start,int[] pixels)throws IOException{
         ByteArrayOutputStream rows=new ByteArrayOutputStream(SIDE*MAX_ROW);
         int[] offsets=new int[SIDE+1];
