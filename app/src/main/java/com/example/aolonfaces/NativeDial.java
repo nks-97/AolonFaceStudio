@@ -19,7 +19,7 @@ final class NativeDial {
     private static final int[] GROUP={0,1,2,4,3,3};
     private static final int[] W={48,48,18,18,66,66}, H={72,72,26,26,26,26};
     private static final int[] COLORS={56197,7451,58820,54369,58820,58820};
-    private static final int[] TYPES={0x1002,0x2502,0x2502,0x0504,0x4004,0x0604,0x0204,0x0304,0x1102};
+    private static final int[] TYPES={0x1002,0x2502,0x2502,0x0504,0x4104,0x0604,0x0204,0x0304,0x1102};
     private static final int[] COUNTS={1,0x107,7,14,0x20e,14,14,14,1};
     private static final int[] RESOURCE={-1,WEEK_ZH,WEEK_EN,HOUR,STEPS,MINUTE,DATE,DATE,-1};
     static int previewClockColor(int i,ElementLayout.Element[] d){
@@ -89,7 +89,7 @@ final class NativeDial {
         return result;
     }
     private static int alpha(byte[] mask,int p,boolean hidden){return hidden?0:((mask[p]&255)+8)/17*17;}
-    private static byte[] encodeStrip(int w,int fh,int count,byte[] mask,int color,boolean hidden)throws IOException{
+    static byte[] encodeStrip(int w,int fh,int count,byte[] mask,int color,boolean hidden)throws IOException{
         int h=fh*count,header=16+2*(h+1);
         require(mask!=null&&mask.length==w*h,"Wrong glyph mask dimensions");
         if(!hidden)for(int k=0;k<count;k++){

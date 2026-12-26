@@ -110,6 +110,7 @@ public class MainActivity extends Activity {
     private Bitmap[] handBitmaps=new Bitmap[3];
     private AnalogDesign.Sprite[] handSprites=new AnalogDesign.Sprite[3];
     private final ArrayList<DesignSnapshot> sessionDesigns=new ArrayList<>();
+    private ExtraData.Item[] extras=ExtraData.defaults();
     // In-memory snapshots only. Full persistent gallery is a later milestone.
     private static final int MAX_DECOR=6, MAX_HISTORY=10;
     // Fixed firmware layer order: background, marks, decorations, live readouts/hands.
@@ -137,11 +138,11 @@ public class MainActivity extends Activity {
     private static final class DesignSnapshot {
         final String name,fontName; final Bitmap photo; final int preset; final Integer solid;
         final ElementLayout.Element[] elements; final Typeface typeface; final boolean preview; final AnalogDesign analog;
-        final int lockMask,zoom,panX,panY; final ArrayList<Decoration> decorations;
+        final int lockMask,zoom,panX,panY; final ArrayList<Decoration> decorations; final ExtraData.Item[] extras;
         DesignSnapshot(String name,Bitmap photo,int preset,Integer solid,ElementLayout.Element[] elements,
-                       Typeface typeface,String fontName,boolean preview,AnalogDesign analog,int lockMask,int zoom,int panX,int panY,List<Decoration> decorations){
+                       Typeface typeface,String fontName,boolean preview,AnalogDesign analog,int lockMask,int zoom,int panX,int panY,List<Decoration> decorations,ExtraData.Item[] extras){
             this.name=name;this.photo=photo;this.preset=preset;this.solid=solid;
-            this.elements=elements.clone();this.typeface=typeface;this.fontName=fontName;this.preview=preview;this.analog=analog;this.lockMask=lockMask;this.zoom=zoom;this.panX=panX;this.panY=panY;this.decorations=new ArrayList<>(decorations);
+            this.elements=elements.clone();this.typeface=typeface;this.fontName=fontName;this.preview=preview;this.analog=analog;this.lockMask=lockMask;this.zoom=zoom;this.panX=panX;this.panY=panY;this.decorations=new ArrayList<>(decorations);this.extras=extras.clone();
         }
     }
     private CheckBox previewCheck;
@@ -429,20 +430,24 @@ public class MainActivity extends Activity {
         if(pageIndex!=1){showPage(1);return;}
         super.onBackPressed();
     }
+    private boolean extraTarget(int n){return n>=ExtraData.TARGET&&n<ExtraData.TARGET+ExtraData.COUNT;}
     private boolean targetAvailable(int n){
+        if(extraTarget(n))return true;
         if(n>=0&&n<5)return n>=2||analog.mode!=AnalogDesign.ANALOG;
         if(n>=5&&n<8)return analog.mode!=AnalogDesign.DIGITAL;
         return n==8||n==9||(n>=10&&n-10<decorations.size());
     }
     private String targetName(int n){
+        if(extraTarget(n))return ExtraData.NAMES[n-ExtraData.TARGET];
         if(n<5)return (n<2?"Digital ":"")+ElementLayout.NAMES[n];
         if(n<8)return AnalogDesign.HANDS[n-5]+" hand";
         if(n==8)return "Dial marks";
         if(n==9)return "Background";
         return decorations.get(n-10).label;
     }
-    private boolean targetLocked(int n){return n>=10?decorations.get(n-10).locked:locked(n);}
+    private boolean targetLocked(int n){if(extraTarget(n))return extras[n-ExtraData.TARGET].locked;return n>=10?decorations.get(n-10).locked:locked(n);}
     private boolean targetVisible(int n){
+        if(extraTarget(n))return extras[n-ExtraData.TARGET].visible;
         if(n<5)return !elements[n].hidden;
         if(n<8)return analog.handVisible(n-5);
         if(n==8)return analog.markersVisible();
@@ -450,7 +455,7 @@ public class MainActivity extends Activity {
     }
     private void selectQuickTarget(int n,boolean returnToCanvas){
         if(!targetAvailable(n))return;
-        quickTarget=n;selectedDecor=n>=10?n-10:-1;
+        quickTarget=n;selectedDecor=n>=10&&!extraTarget(n)?n-10:-1;
         if(n<5){selectedElement=n;syncElementControls();}
         else if(n<8){selectedHand=n-5;syncAnalogControls();}
         if(returnToCanvas)showCanvas();
@@ -461,6 +466,9 @@ public class MainActivity extends Activity {
         for(int n=0;n<10+decorations.size();n++)if(targetAvailable(n)){
             ids.add(n);labels.add(targetName(n)+(targetVisible(n)?"":" [hidden]")+(targetLocked(n)?" [locked]":""));
         }
+        for(int i=0;i<ExtraData.COUNT;i++){
+            int n=ExtraData.TARGET+i;ids.add(n);labels.add(targetName(n)+(targetVisible(n)?"":" [hidden]")+(targetLocked(n)?" [locked]":""));
+        }
         new AlertDialog.Builder(this).setTitle("Select layer")
             .setSingleChoiceItems(labels.toArray(new String[0]),ids.indexOf(quickTarget),(d,i)->{
                 selectQuickTarget(ids.get(i),true);d.dismiss();
@@ -468,7 +476,8 @@ public class MainActivity extends Activity {
     }
     private void quickToggle(){
         int n=quickTarget;if(!canEdit()||!targetAvailable(n)||targetLocked(n)||n==9)return;
-        if(n<5){selectedElement=n;changeElement(elements[n].visibility(!elements[n].hidden));}
+        if(extraTarget(n)){int i=n-ExtraData.TARGET;changeExtra(i,extras[i].show(!extras[i].visible));}
+        else if(n<5){selectedElement=n;changeElement(elements[n].visibility(!elements[n].hidden));}
         else if(n<8)analogChanged(analog.handVisible(n-5,!analog.handSelected(n-5)));
         else if(n==8){
             AnalogDesign next=analog.showMarkers(!analog.markersVisible());
@@ -480,6 +489,7 @@ public class MainActivity extends Activity {
     }
     private void quickProperties(){
         int n=quickTarget;
+        if(extraTarget(n)){extraProperties(n-ExtraData.TARGET);return;}
         if(n<5){
             if(!canEdit()||locked(n)){showTool(2);return;}
             String[] names=n<2?new String[]{"Original color","White","Amber","Cyan","Mint","Red","Yellow","Custom HEX…","Reset element","All layers","Fix digital clock spacing"}:new String[]{"Original color","White","Amber","Cyan","Mint","Red","Yellow","Custom HEX…","Reset element","All layers"};
@@ -549,7 +559,7 @@ public class MainActivity extends Activity {
         if(targetButton==null||quickBars[2]==null)return;
         if(!targetAvailable(quickTarget))quickTarget=analog.mode==AnalogDesign.ANALOG?5:0;
         int n=quickTarget;
-        selectedDecor=n>=10?n-10:-1;
+        selectedDecor=n>=10&&!extraTarget(n)?n-10:-1;
         if(n<5)selectedElement=n;else if(n<8)selectedHand=n-5;
         updateModeLabel();
         syncingQuick=true;
@@ -560,7 +570,13 @@ public class MainActivity extends Activity {
             visibilityButton.setContentDescription(targetVisible(n)?"Hide selected layer":"Show selected layer");
             if(android.os.Build.VERSION.SDK_INT>=26)visibilityButton.setTooltipText(visibilityButton.getContentDescription());
             setIcon(visibilityButton,targetVisible(n)?R.drawable.ic_studio_eye:R.drawable.ic_studio_eye_off,WHITE,true);visibilityButton.setEnabled(enabled);
-            if(n<5){
+            if(extraTarget(n)){
+                int id=n-ExtraData.TARGET;ExtraData.Item e=extras[id];
+                int w=ExtraData.halfWidth(id,e),h=ExtraData.halfHeight(e);
+                quickRow(0,"X",w,466-w,e.x,enabled,"");quickRow(1,"Y",h,466-h,e.y,enabled,"");
+                quickRow(2,"Size",75,125,e.scale,enabled,"%");
+                for(TextView v:quickValues)v.setTextColor(ExtraData.circle(id,e)||!e.visible?MINT:0xffffa060);
+            }else if(n<5){
                 ElementLayout.Element e=elements[n];
                 int w=ElementLayout.halfWidth(n,e),h=ElementLayout.halfHeight(n,e);
                 quickRow(0,"X",w,466-w,e.x,enabled,"");
@@ -609,7 +625,10 @@ public class MainActivity extends Activity {
     private void setQuickValue(int axis,int value){
         if(!canEdit()||!targetAvailable(quickTarget)||!quickBars[axis].isEnabled()){syncQuickControls();return;}
         int n=quickTarget;value=LayerGeometry.clamp(value,quickLow[axis],quickHigh[axis]);
-        if(n<5){
+        if(extraTarget(n)){
+            int id=n-ExtraData.TARGET;ExtraData.Item e=extras[id];
+            changeExtra(id,axis==0?e.position(value,e.y):axis==1?e.position(e.x,value):e.size(value));
+        }else if(n<5){
             selectedElement=n;ElementLayout.Element e=elements[n];
             changeElement(axis==0?e.position(value,e.y):axis==1?e.position(e.x,value):e.size(value));
         }else if(n<8){
@@ -654,19 +673,19 @@ public class MainActivity extends Activity {
     }
     private DesignSnapshot snapshot(){
         return new DesignSnapshot(designName,background,preset,solidColor,elements,clockTypeface,clockFontName,
-            sample,analog,lockMask,zoom,panX,panY,decorations);
+            sample,analog,lockMask,zoom,panX,panY,decorations,extras);
     }
     private boolean sameSnapshot(DesignSnapshot a,DesignSnapshot b){
         return Objects.equals(a.name,b.name)&&a.photo==b.photo&&a.preset==b.preset&&Objects.equals(a.solid,b.solid)&&
             Arrays.equals(a.elements,b.elements)&&a.typeface==b.typeface&&Objects.equals(a.fontName,b.fontName)&&
             a.preview==b.preview&&a.analog==b.analog&&a.lockMask==b.lockMask&&a.zoom==b.zoom&&a.panX==b.panX&&
-            a.panY==b.panY&&a.decorations.equals(b.decorations);
+            a.panY==b.panY&&a.decorations.equals(b.decorations)&&Arrays.equals(a.extras,b.extras);
     }
     private void applySnapshot(DesignSnapshot d){
         background=d.photo;preset=d.preset;solidColor=d.solid;elements=d.elements.clone();
         clockTypeface=d.typeface;clockFontName=d.fontName;sample=d.preview;analog=d.analog;designName=d.name;
         lockMask=d.lockMask;zoom=d.zoom;panX=d.panX;panY=d.panY;
-        decorations.clear();decorations.addAll(d.decorations);selectedDecor=-1;selectedElement=0;quickTarget=0;
+        extras=d.extras.clone();decorations.clear();decorations.addAll(d.decorations);selectedDecor=-1;selectedElement=0;quickTarget=0;
     }
     private void pushHistory(ArrayDeque<DesignSnapshot> stack,DesignSnapshot d){
         stack.addLast(d);while(stack.size()>MAX_HISTORY)stack.removeFirst();
@@ -751,9 +770,38 @@ public class MainActivity extends Activity {
             selectElement(n);changeElement(next);
         });
     }
+    private void changeExtra(int id,ExtraData.Item next){
+        if(!canEdit()||extras[id].locked)return;
+        extras[id]=ExtraData.clamp(id,next);designEdited();
+    }
+    private void extraProperties(int id){
+        if(!canEdit()||extras[id].locked){showTool(2);return;}
+        String[] options={"White","Amber","Cyan","Mint","Red","Custom HEX…","Reset position and size","All layers"};
+        int[] colors={0xffffffff,0xffff9900,0xff00bfff,0xff79e2ca,0xffff4040};
+        new AlertDialog.Builder(this).setTitle(ExtraData.NAMES[id]).setItems(options,(d,i)->{
+            if(!canEdit()||extras[id].locked)return;
+            if(i<colors.length)changeExtra(id,extras[id].color(ElementLayout.rgb565(colors[i])));
+            else if(i==5)askHex(ExtraData.color(extras[id]),c->changeExtra(id,extras[id].color(ElementLayout.rgb565(c))));
+            else if(i==6){ExtraData.Item def=ExtraData.defaults()[id];
+                changeExtra(id,extras[id].position(def.x,def.y).size(def.scale));}
+            else showTool(2);
+        }).setNegativeButton("Cancel",null).show();
+    }
+    private void addLiveElement(){
+        if(!canEdit())return;
+        String[] labels=new String[ExtraData.COUNT];
+        for(int i=0;i<labels.length;i++)labels[i]=ExtraData.NAMES[i]+(extras[i].visible?" (shown)":"")+(i==ExtraData.SECONDS?" • experimental":"");
+        new AlertDialog.Builder(this).setTitle("Add live element").setItems(labels,(d,i)->{
+            if(!canEdit())return;
+            if(!extras[i].locked&&!extras[i].visible)changeExtra(i,extras[i].show(true));
+            selectQuickTarget(ExtraData.TARGET+i,true);
+        }).setNegativeButton("Cancel",null).show();
+    }
     private void addLayerControls(LinearLayout root){
         root.addView(text("Layers",19,WHITE));
         root.addView(text("Live elements keep their verified watch order. Text and PNG layers can be reordered above the dial marks, below live elements. Lock protects edits; clock mode still controls availability.",13,MUTED));
+        root.addView(button("+ Live element",this::addLiveElement));
+        root.addView(text("Live data uses watch firmware; preview health values are examples. Battery is a numeric percentage. Digital seconds is experimental.",12,MUTED));
         LinearLayout add=new LinearLayout(this);root.addView(add);
         add.addView(button("+ Text",()->editDecoration(-1)),new LinearLayout.LayoutParams(0,-2,1));
         add.addView(button("+ PNG",this::pickLogo),new LinearLayout.LayoutParams(0,-2,1));
@@ -788,6 +836,14 @@ public class MainActivity extends Activity {
                 if(!canEdit()||locked(n))return;elements[n]=elements[n].visibility(!elements[n].hidden);
                 invalidateGeneratedDesign();syncElementControls();
             });
+        }
+        for(int i=0;i<ExtraData.COUNT;i++){
+            final int id=i;ExtraData.Item item=extras[id];
+            LinearLayout row=layerRow(ExtraData.NAMES[id],()->selectQuickTarget(ExtraData.TARGET+id,true));
+            layerAction(row,item.visible?"Hide":"Show",()->changeExtra(id,extras[id].show(!extras[id].visible)),!item.locked);
+            layerAction(row,item.locked?"Unlock":"Lock",()->{
+                if(!canEdit())return;extras[id]=extras[id].lock(!extras[id].locked);designEdited();
+            },true);
         }
         layerRows.addView(text("Decorations · top to bottom",12,MUTED));
         if(decorations.isEmpty())layerRows.addView(text("Add text or a transparent PNG.",12,MUTED));
@@ -1004,7 +1060,7 @@ public class MainActivity extends Activity {
                     if(!canEdit())return;
                     background=null;solidColor=null;preset=0;elements=ElementLayout.defaults();
                     selectedElement=0;clockTypeface=null;clockFontName="Classic";sample=true;analog=AnalogDesign.defaults();
-                    designName="Untitled design";decorations.clear();selectedDecor=-1;lockMask=0;resetCrop();quickTarget=0;restoreEditorState();showPage(1);
+                    designName="Untitled design";extras=ExtraData.defaults();decorations.clear();selectedDecor=-1;lockMask=0;resetCrop();quickTarget=0;restoreEditorState();showPage(1);
                 }).show();
         }));
         galleryItems=column();root.addView(galleryItems);
@@ -1022,7 +1078,7 @@ public class MainActivity extends Activity {
                 if(n.isEmpty())n="Design "+designSerial;
                 if(n.length()>60)n=n.substring(0,60);
                 designSerial++;
-                sessionDesigns.add(new DesignSnapshot(n,background,preset,solidColor,elements,clockTypeface,clockFontName,sample,analog,lockMask,zoom,panX,panY,decorations));
+                sessionDesigns.add(new DesignSnapshot(n,background,preset,solidColor,elements,clockTypeface,clockFontName,sample,analog,lockMask,zoom,panX,panY,decorations,extras));
                 designName=n;designTitle.setText(n);recordHistory();Toast.makeText(this,"Design saved in session gallery.",Toast.LENGTH_SHORT).show();
             }).show();
     }
@@ -1240,12 +1296,23 @@ public class MainActivity extends Activity {
                 c.drawRect(e.x-hw,e.y-hh,e.x+hw,e.y+hh,p);
                 p.setPathEffect(null);p.setStyle(Paint.Style.FILL);
                 }
+                for(int id=0;id<ExtraData.COUNT;id++){
+                    ExtraData.Item e=extras[id];if(!e.visible)continue;
+                    String value= id==ExtraData.SECONDS?String.format(Locale.US,"%02d",Calendar.getInstance().get(Calendar.SECOND)):ExtraData.EXAMPLES[id];
+                    drawExtraGlyphs(c,id,e,value);
+                    if(!readOnly&&quickTarget==ExtraData.TARGET+id){
+                        int hw=ExtraData.halfWidth(id,e),hh=ExtraData.halfHeight(e);
+                        p.setStyle(Paint.Style.STROKE);p.setColor(MINT);p.setStrokeWidth(2);
+                        p.setPathEffect(new DashPathEffect(new float[]{6,4},0));c.drawRect(e.x-hw,e.y-hh,e.x+hw,e.y+hh,p);
+                        p.setPathEffect(null);p.setStyle(Paint.Style.FILL);
+                    }
+                }
                 paintHands(c);
                 if(!readOnly&&quickTarget>=5&&quickTarget<8&&analog.mode!=AnalogDesign.DIGITAL){
                     p.setStyle(Paint.Style.STROKE);p.setColor(MINT);p.setStrokeWidth(1.5f);
                     c.drawCircle(analog.cx,analog.cy,10,p);p.setStyle(Paint.Style.FILL);
                 }
-                if(analog.mode!=AnalogDesign.DIGITAL)postInvalidateDelayed(1000);
+                if(analog.mode!=AnalogDesign.DIGITAL||extras[ExtraData.SECONDS].visible)postInvalidateDelayed(1000);
             }
             if(!readOnly&&quickTarget>=10&&selectedDecor>=0&&selectedDecor<decorations.size()){
                 Decoration d=decorations.get(selectedDecor);
@@ -1286,7 +1353,32 @@ public class MainActivity extends Activity {
                 p.setColor(0xffffa060);p.setTextSize(18);drawCentered(c,"Font error",e.x,e.y,p);
             }
         }
+        final Bitmap[] extraStrips=new Bitmap[ExtraData.COUNT];
+        final Typeface[] extraFonts=new Typeface[ExtraData.COUNT];
+        final int[] extraWidths=new int[ExtraData.COUNT],extraHeights=new int[ExtraData.COUNT],extraColors=new int[ExtraData.COUNT];
+        private void drawExtraGlyphs(Canvas c,int id,ExtraData.Item e,String value){
+            Typeface tf=clockTypeface!=null?clockTypeface:Typeface.create("sans-serif",Typeface.BOLD);
+            int w=ExtraData.width(e),h=ExtraData.height(e),color=ExtraData.color(e);
+            try{
+                if(extraStrips[id]==null||!tf.equals(extraFonts[id])||w!=extraWidths[id]||h!=extraHeights[id]||color!=extraColors[id]){
+                    byte[] mask=renderNativeFrames(tf,w,h,NativeDial.NUMERIC);
+                    int[] pixels=new int[mask.length];
+                    for(int k=0;k<pixels.length;k++){
+                        int a=((mask[k]&255)+8)/17*17;pixels[k]=a==0?0:(a<<24)|(color&0xffffff);
+                    }
+                    Bitmap next=Bitmap.createBitmap(pixels,w,mask.length/w,Bitmap.Config.ARGB_8888);next.setDensity(Bitmap.DENSITY_NONE);
+                    if(extraStrips[id]!=null)extraStrips[id].recycle();
+                    extraStrips[id]=next;extraFonts[id]=tf;extraWidths[id]=w;extraHeights[id]=h;extraColors[id]=color;
+                }
+                Paint glyph=new Paint(Paint.FILTER_BITMAP_FLAG);
+                for(int k=0;k<value.length();k++){
+                    int frame=3+value.charAt(k)-'0';float left=e.x-value.length()*w/2f+k*w,top=e.y-h/2f;
+                    c.drawBitmap(extraStrips[id],new Rect(0,frame*h,w,(frame+1)*h),new RectF(left,top,left+w,top+h),glyph);
+                }
+            }catch(IOException|RuntimeException ex){p.setColor(0xffffa060);p.setTextSize(18);drawCentered(c,"Font error",e.x,e.y,p);}
+        }
         void releaseClockPreview(){
+            for(int i=0;i<extraStrips.length;i++)if(extraStrips[i]!=null){extraStrips[i].recycle();extraStrips[i]=null;}
             for(int i=0;i<clockStrips.length;i++)if(clockStrips[i]!=null){
                 clockStrips[i].recycle();clockStrips[i]=null;
             }
@@ -1325,9 +1417,17 @@ public class MainActivity extends Activity {
                         double d=Math.hypot(x-e.x,y-e.y);
                         if(d<distance){distance=d;best=i;}
                     }
+                    for(int i=0;i<ExtraData.COUNT;i++){
+                        ExtraData.Item e=extras[i];
+                        if(!e.visible||e.locked||Math.abs(x-e.x)>ExtraData.halfWidth(i,e)+10||
+                            Math.abs(y-e.y)>ExtraData.halfHeight(e)+10)continue;
+                        double d=Math.hypot(x-e.x,y-e.y);
+                        if(d<distance){distance=d;best=ExtraData.TARGET+i;}
+                    }
                     if(best<0)return false;
                     selectQuickTarget(best,false);
-                    dragDx=elements[best].x-x;dragDy=elements[best].y-y;
+                    if(extraTarget(best)){ExtraData.Item e=extras[best-ExtraData.TARGET];dragDx=e.x-x;dragDy=e.y-y;}
+                    else{dragDx=elements[best].x-x;dragDy=elements[best].y-y;}
                     dragging=true;draggingDecor=false;beginHistoryGesture();getParent().requestDisallowInterceptTouchEvent(true);
                     return true;
                 case MotionEvent.ACTION_MOVE:
@@ -1338,7 +1438,8 @@ public class MainActivity extends Activity {
                     if(draggingDecor&&selectedDecor>=0&&selectedDecor<decorations.size()){
                         Decoration d=decorations.get(selectedDecor);
                         if(!d.locked&&canEdit()){decorations.set(selectedDecor,d.position(nx,ny));designEdited();}
-                    }else changeElement(elements[selectedElement].position(nx,ny));
+                    }else if(extraTarget(quickTarget)){int id=quickTarget-ExtraData.TARGET;changeExtra(id,extras[id].position(nx,ny));}
+                    else changeElement(elements[selectedElement].position(nx,ny));
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
@@ -1358,7 +1459,7 @@ public class MainActivity extends Activity {
     }
     private ElementLayout.Element[] currentLayout(){return elements.clone();}
     private void validateCurrentDesign()throws Exception{
-        AnalogDial.validateExact(selectedDial,generatedLayout,analog,generatedDigest);
+        ExtraDial.validateExact(selectedDial,generatedLayout,analog,extras,generatedDigest);
     }
     private void invalidateGeneratedDesign(){
         recordHistory();if(!historyGesture)refreshLayers();syncQuickControls();
@@ -2172,7 +2273,13 @@ public class MainActivity extends Activity {
                 String[] frames=NativeDial.frames(i);
                 masks[i]=settings[NativeDial.group(i)].hidden?new byte[w*h*frames.length]:renderNativeFrames(tf,w,h,frames);
             }
-            byte[] generated=AnalogDial.make(pixels,settings,masks,analog);
+            byte[][] extraMasks=new byte[ExtraData.COUNT][];
+            Typeface extraFont=clockTypeface!=null?clockTypeface:Typeface.create("sans-serif",Typeface.BOLD);
+            for(int id:ExtraData.selected(extras)){
+                ExtraData.Item e=extras[id];
+                extraMasks[id]=renderNativeFrames(extraFont,ExtraData.width(e),ExtraData.height(e),NativeDial.NUMERIC);
+            }
+            byte[] generated=ExtraDial.make(pixels,settings,masks,analog,extras,extraMasks);
             generatedDigest=NativeDial.digest(generated);generatedLayout=settings;
             selectedDial=generated;selectedDialId=NativeDial.ID;generatedSelected=true;
             selectedDialView.setText("Generated custom dial · "+generated.length+" bytes · structural checks passed");
