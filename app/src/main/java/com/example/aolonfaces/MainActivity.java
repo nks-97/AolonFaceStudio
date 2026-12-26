@@ -31,6 +31,10 @@ public class MainActivity extends Activity {
     private boolean dialCompatible=false, dialQueryWritten=false;
     private byte[] selectedDial, customBase, generatedBackground;
     private ElementLayout.Element[] generatedLayout;
+    private byte[][] generatedFontMasks;
+    private Typeface clockTypeface=null;
+    private String clockFontName="Original";
+    private TextView fontInfo;
     private ElementLayout.Element[] elements=ElementLayout.defaults();
     private int selectedElement=ElementLayout.HOUR;
     private SeekBar elementXBar,elementYBar,elementScaleBar;
@@ -56,7 +60,7 @@ public class MainActivity extends Activity {
     };
     private boolean scanning=false; private FaceView face; private Bitmap background; private TextView status, reportView;
     private ArrayAdapter<String> deviceRows; private int preset=0; private boolean sample=true;
-    private static final int PHOTO=10, SAVE=11, BT_PERMS=12, BT_ON=13, BIN=14, SELECT_DIAL=15, SAVE_CUSTOM=16;
+    private static final int PHOTO=10, SAVE=11, BT_PERMS=12, BT_ON=13, BIN=14, SELECT_DIAL=15, SAVE_CUSTOM=16, PICK_FONT=17;
     private final Runnable scanTimeout=()->stopScan("Scan finished. Select your watch below.");
     private final Runnable gattTimeout=()->{ closeGatt(); setStatus("Connection timed out. Try closing the companion app first."); };
     @Override public void onCreate(Bundle saved){super.onCreate(saved); getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
@@ -71,6 +75,7 @@ public class MainActivity extends Activity {
         root.addView(button("Choose a photo",()->{if(transferBusy())return;Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("image/*"); i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,PHOTO);}));
         CheckBox check=new CheckBox(this); check.setText("Show live-element preview"); check.setTextColor(WHITE); check.setChecked(true); check.setOnCheckedChangeListener((v,b)->{sample=b;face.invalidate();}); root.addView(check);
         addElementControls(root);
+        addFontControls(root);
         root.addView(button("Save 466 × 466 PNG",()->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("image/png");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"aolon-face.png");startActivityForResult(i,SAVE);}));
         root.addView(button("Open official Aolon app",this::openCompanion));
         root.addView(text("The PNG is a background, not a watch-face binary. Import it manually if your companion app offers photo dials. Use the original verified template to generate a custom dial below.",14,MUTED));
@@ -82,7 +87,7 @@ public class MainActivity extends Activity {
         status=text("Not connected.",14,MINT); root.addView(status);
         root.addView(button("Test GTR 3 protocol",this::startProbe));
         root.addView(button("Query watch face capabilities",this::queryDial));
-        root.addView(text("Watch face installer (v0.8)",25,WHITE));
+        root.addView(text("Watch face installer (v0.9)",25,WHITE));
         root.addView(text("Only the two original GTR 3 samples are accepted. Installing may erase the current downloadable dial; use the official Aolon app to restore it if needed.",14,MUTED));
         root.addView(button("Select original .bin watch face",this::pickDial));
         root.addView(text("Custom background: select original 22308001.bin, choose a photo or preset above, then generate. Drag and edit hour, minute, date, weekday and steps above. The original thumbnail remains unchanged. Generate again after every design change.",14,MUTED));
@@ -125,6 +130,7 @@ public class MainActivity extends Activity {
                 for(int i=0;i<ElementLayout.COUNT;i++){
                     ElementLayout.Element e=elements[i];
                     if(e.hidden)continue;
+                    p.setTypeface(i<2&&clockTypeface!=null?clockTypeface:Typeface.create("sans-serif-bold",Typeface.NORMAL));
                     p.setColor(elementPreviewColor(i,e));
                     p.setTextSize((i==ElementLayout.HOUR||i==ElementLayout.MINUTE?66f:24f)*e.scale/100f);
                     if(i==ElementLayout.DATE){
@@ -198,12 +204,12 @@ public class MainActivity extends Activity {
     }
     private ElementLayout.Element[] currentLayout(){return elements.clone();}
     private void validateCurrentDesign()throws Exception{
-        ElementLayout.validate(customBase,generatedBackground,selectedDial,generatedLayout);
+        FontDial.validate(customBase,generatedBackground,selectedDial,generatedLayout,generatedFontMasks);
     }
     private void invalidateGeneratedDesign(){
         if(generatedSelected){
             generatedSelected=false;selectedDial=null;selectedDialId=0;
-            generatedBackground=null;generatedLayout=null;
+            generatedBackground=null;generatedLayout=null;generatedFontMasks=null;
             if(selectedDialView!=null)selectedDialView.setText("Design changed. Generate custom watch face again.");
             if(transferView!=null&&!transferBusy())transferView.setText("Regenerate before installing.");
             refreshInstall();
@@ -245,7 +251,7 @@ public class MainActivity extends Activity {
         });return bar;
     }
     private void addElementControls(LinearLayout root){
-        root.addView(text("Element designer (v0.8)",23,WHITE));
+        root.addView(text("Element designer (v0.9)",23,WHITE));
         root.addView(text("Choose or tap an element, drag it in the preview, or use the sliders. Date moves month and day together. Weekday and steps are separate. Center snapping and guides are shown in the preview only.",14,MUTED));
         for(int start=0;start<ElementLayout.COUNT;start+=3){
             LinearLayout line=new LinearLayout(this);root.addView(line);
@@ -279,7 +285,100 @@ public class MainActivity extends Activity {
         }));
         syncElementControls();
     }
-    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==BT_ON){if(result==RESULT_OK)startScan();return;}if(result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();try{if(req==SAVE_CUSTOM){if(!generatedSelected||selectedDial==null||customBase==null)throw new IOException("Generate a custom dial first");validateCurrentDesign();try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("Cannot save");out.write(selectedDial);}Toast.makeText(this,"Custom BIN saved",Toast.LENGTH_LONG).show();return;}if(req==SELECT_DIAL){loadDial(uri);return;}if(req==BIN){inspectBin(uri);return;}if(req==PHOTO){if(transferBusy())return;BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}if(o.outWidth<=0||o.outHeight<=0)throw new IOException("Unsupported image");o.inJustDecodeBounds=false;o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1800)o.inSampleSize*=2;try(InputStream in=getContentResolver().openInputStream(uri)){Bitmap b=BitmapFactory.decodeStream(in,null,o);if(b==null)throw new IOException("Unsupported image");background=b;face.invalidate();invalidateGeneratedDesign();}}else if(req==SAVE){try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null||!render().compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Unable to save");}Toast.makeText(this,"Background saved",Toast.LENGTH_LONG).show();}}catch(Exception e){Toast.makeText(this,"Image error: "+e.getMessage(),Toast.LENGTH_LONG).show();}}
+
+    private void chooseClockFont(Typeface font,String name){
+        if(transferBusy())return;
+        clockTypeface=font;clockFontName=name;
+        fontInfo.setText("Clock font: "+clockFontName);
+        invalidateGeneratedDesign();face.invalidate();
+    }
+    private void clockPreset(boolean horizontal,int scale){
+        if(transferBusy())return;
+        elements[0]=ElementLayout.clamp(0,elements[0].size(scale).position(horizontal?176:233,horizontal?154:150).visibility(false));
+        elements[1]=ElementLayout.clamp(1,elements[1].size(scale).position(horizontal?290:233,horizontal?154:230).visibility(false));
+        invalidateGeneratedDesign();syncElementControls();
+    }
+    private void addFontControls(LinearLayout root){
+        root.addView(text("Clock fonts and styles (experimental)",23,WHITE));
+        root.addView(text("Replaces the ten live hour/minute digit frames. Other symbols, date, weekday and steps remain as designed. Horizontal style places two live digit groups side by side (no added colon).",14,MUTED));
+        fontInfo=text("Clock font: Original",14,MINT);root.addView(fontInfo);
+        String[] names={"Original","Thin","Regular","Bold","Serif","Mono"};
+        Typeface[] fonts={null,Typeface.create("sans-serif-thin",Typeface.NORMAL),
+            Typeface.create("sans-serif",Typeface.NORMAL),Typeface.create("sans-serif",Typeface.BOLD),
+            Typeface.SERIF,Typeface.MONOSPACE};
+        for(int start=0;start<names.length;start+=3){
+            LinearLayout line=new LinearLayout(this);root.addView(line);
+            for(int i=start;i<Math.min(start+3,names.length);i++){
+                final int n=i;
+                line.addView(button(names[i],()->chooseClockFont(fonts[n],names[n])),new LinearLayout.LayoutParams(0,-2,1));
+            }
+        }
+        root.addView(button("Import .ttf / .otf clock font",()->{
+            if(transferBusy())return;
+            Intent in=new Intent(Intent.ACTION_OPEN_DOCUMENT);in.setType("*/*");
+            in.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(in,PICK_FONT);
+        }));
+        LinearLayout styles=new LinearLayout(this);root.addView(styles);
+        styles.addView(button("Horizontal",()->clockPreset(true,100)),new LinearLayout.LayoutParams(0,-2,1));
+        styles.addView(button("Stacked",()->clockPreset(false,100)),new LinearLayout.LayoutParams(0,-2,1));
+        styles.addView(button("Minimal",()->clockPreset(true,75)),new LinearLayout.LayoutParams(0,-2,1));
+        root.addView(text("Analog hands and 12/24-hour switching are not supported by this template editor.",13,MUTED));
+    }
+    private void importClockFont(Uri uri)throws Exception{
+        File temp=File.createTempFile("clock-font-",".font",getCacheDir());
+        try{
+            try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(temp)){
+                if(in==null)throw new IOException("Cannot read font");
+                byte[] buf=new byte[8192];int count=0,n;
+                while((n=in.read(buf))!=-1){
+                    if(n==0)continue;
+                    count+=n;if(count>8*1024*1024)throw new IOException("Font exceeds 8 MB");
+                    out.write(buf,0,n);
+                }
+                if(count<12)throw new IOException("Font is too short");
+            }
+            try(DataInputStream in=new DataInputStream(new FileInputStream(temp))){
+                int magic=in.readInt();
+                if(magic!=0x00010000&&magic!=0x4f54544f&&magic!=0x74727565)
+                    throw new IOException("Select a valid TTF or OTF file");
+            }
+            Typeface tf=Typeface.createFromFile(temp);
+            // Check the actual render path before changing the selected font.
+            renderDigits(tf,elements[0]);renderDigits(tf,elements[1]);
+            chooseClockFont(tf,"Imported font");
+        }finally{temp.delete();}
+    }
+    private byte[] renderDigits(Typeface typeface,ElementLayout.Element element)throws IOException{
+        int w=FontDial.width(element),h=FontDial.height(element);
+        Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setTypeface(typeface);paint.setColor(0xffffffff);paint.setTextSize(100f);
+        Rect bounds=new Rect();
+        int maxW=1,maxH=1;
+        for(int d=0;d<10;d++){
+            String digit=String.valueOf(d);
+            if(!paint.hasGlyph(digit))throw new IOException("Font missing digit "+d);
+            paint.getTextBounds(digit,0,1,bounds);
+            maxW=Math.max(maxW,bounds.width());maxH=Math.max(maxH,bounds.height());
+        }
+        paint.setTextSize(100f*Math.min((w-4f)/maxW,(h-8f)/maxH));
+        byte[] mask=new byte[10*w*h];
+        Bitmap bmp=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
+        try{
+            Canvas canvas=new Canvas(bmp);int[] pixels=new int[w*h];
+            for(int d=0;d<10;d++){
+                String digit=String.valueOf(d);
+                bmp.eraseColor(Color.TRANSPARENT);
+                paint.getTextBounds(digit,0,1,bounds);
+                canvas.drawText(digit,(w-bounds.width())/2f-bounds.left,(h-bounds.height())/2f-bounds.top,paint);
+                bmp.getPixels(pixels,0,w,0,0,w,h);
+                boolean ink=false;
+                for(int i=0;i<pixels.length;i++){int a=pixels[i]>>>24;mask[d*w*h+i]=(byte)a;if(a>127)ink=true;}
+                if(!ink)throw new IOException("Font digit is empty or too thin: "+d);
+            }
+        }finally{bmp.recycle();}
+        return mask;
+    }
+    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==BT_ON){if(result==RESULT_OK)startScan();return;}if(result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();try{if(req==SAVE_CUSTOM){if(!generatedSelected||selectedDial==null||customBase==null)throw new IOException("Generate a custom dial first");validateCurrentDesign();try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("Cannot save");out.write(selectedDial);}Toast.makeText(this,"Custom BIN saved",Toast.LENGTH_LONG).show();return;}if(req==PICK_FONT){if(!transferBusy())importClockFont(uri);return;}if(req==SELECT_DIAL){loadDial(uri);return;}if(req==BIN){inspectBin(uri);return;}if(req==PHOTO){if(transferBusy())return;BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}if(o.outWidth<=0||o.outHeight<=0)throw new IOException("Unsupported image");o.inJustDecodeBounds=false;o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1800)o.inSampleSize*=2;try(InputStream in=getContentResolver().openInputStream(uri)){Bitmap b=BitmapFactory.decodeStream(in,null,o);if(b==null)throw new IOException("Unsupported image");background=b;face.invalidate();invalidateGeneratedDesign();}}else if(req==SAVE){try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null||!render().compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Unable to save");}Toast.makeText(this,"Background saved",Toast.LENGTH_LONG).show();}}catch(Exception e){Toast.makeText(this,"Image error: "+e.getMessage(),Toast.LENGTH_LONG).show();}}
     private void inspectBin(Uri uri){
         String result;
         try(InputStream in=getContentResolver().openInputStream(uri)){
@@ -504,7 +603,7 @@ public class MainActivity extends Activity {
         i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,SELECT_DIAL);
     }
     private void loadDial(Uri uri){
-        selectedDial=null;selectedDialId=0;customBase=null;generatedSelected=false;generatedBackground=null;generatedLayout=null;
+        selectedDial=null;selectedDialId=0;customBase=null;generatedSelected=false;generatedBackground=null;generatedLayout=null;generatedFontMasks=null;
         try(InputStream in=getContentResolver().openInputStream(uri)){
             if(in==null)throw new IOException("Cannot open file");
             ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[8192];int n;
@@ -534,14 +633,15 @@ public class MainActivity extends Activity {
             try{bitmap.getPixels(pixels,0,466,0,0,466,466);}finally{bitmap.recycle();}
             byte[] base=CustomDial.make(customBase,pixels);
             ElementLayout.Element[] settings=currentLayout();
-            byte[] generated=ElementLayout.make(customBase,base,settings);
-            generatedBackground=base;generatedLayout=settings;
+            byte[][] masks=clockTypeface==null?null:new byte[][]{renderDigits(clockTypeface,settings[0]),renderDigits(clockTypeface,settings[1])};
+            byte[] generated=FontDial.make(customBase,base,settings,masks);
+            generatedBackground=base;generatedLayout=settings;generatedFontMasks=masks;
             selectedDial=generated;selectedDialId=22308001L;generatedSelected=true;
             selectedDialView.setText("Generated custom dial · "+generated.length+" bytes · structural checks passed");
             transferProgress.setProgress(0);
-            transferView.setText("Custom background and element layout ready. New date, weekday, steps and visibility edits are experimental. Run both watch queries before installing.");
+            transferView.setText("Custom background and live element layout ready. New clock fonts are experimental. Run both watch queries before installing.");
             refreshInstall();
-            setStatus("Custom BIN generated. Live element layout updated.");
+            setStatus("Custom BIN generated. Live element layout and clock font updated.");
         }catch(Exception e){invalidateGeneratedDesign();setStatus("Custom generation failed: "+e.getMessage());}
     }
     private void exportCustomDial(){
