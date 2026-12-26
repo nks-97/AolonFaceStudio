@@ -68,10 +68,14 @@ public class MainActivity extends Activity {
     private static final int PHOTO=10, SAVE=11, BT_PERMS=12, BT_ON=13, BIN=14, SELECT_DIAL=15, SAVE_CUSTOM=16, PICK_FONT=17, EXPORT_HANDS=18, PICK_LOGO=19;
     private final Runnable scanTimeout=()->stopScan(quickPending?"Select your GTR 3 below, or cancel and retry.":"Scan finished. Select your watch below.");
     private final Runnable gattTimeout=()->{ closeGatt(); setStatus("Connection timed out. Try closing the companion app first."); };
-    private LinearLayout[] pages=new LinearLayout[4], tools=new LinearLayout[4];
+    private static final int FINISH_PAGE=4;
+    private LinearLayout[] pages=new LinearLayout[5], tools=new LinearLayout[4];
     private Button[] navButtons=new Button[4], toolButtons=new Button[4];
     private ScrollView pageScroll, watchScroll, toolScroll;
-    private LinearLayout pageHeader, canvasPage, detailPage;
+    private LinearLayout pageHeader, canvasPage, detailPage, transferFooter, bottomNav;
+    private FaceView finishPreview;
+    private TextView finishName,finishDevice;
+    private Button continueButton;
     private TextView detailTitle;
     private Dialog toolDialog;
     private final int[] navIcons={R.drawable.ic_studio_gallery,R.drawable.ic_studio_designer,R.drawable.ic_studio_watch,R.drawable.ic_studio_settings};
@@ -162,12 +166,13 @@ public class MainActivity extends Activity {
         for(int i=0;i<pages.length;i++){
             pages[i]=column();pages[i].setPadding(dp(i==1?8:14),dp(2),dp(i==1?8:14),dp(i==1?2:12));
             // Designer is a full-height sibling of the other pages' ScrollView.
-            if(i==1)pageHost.addView(pages[i],new FrameLayout.LayoutParams(-1,-1));
+            if(i==1||i==FINISH_PAGE)pageHost.addView(pages[i],new FrameLayout.LayoutParams(-1,-1));
             else host.addView(pages[i],new FrameLayout.LayoutParams(-1,-2));
             pages[i].setVisibility(View.GONE);
         }
         buildGallery(pages[0]);
         buildDesigner(pages[1]);
+        buildFinish(pages[FINISH_PAGE]);
         buildDevice(pages[2]);
         LinearLayout advanced=buildSettings(pages[3]);
         advanced.addView(button("Export hand assets (ZIP)",()->{
@@ -200,9 +205,9 @@ public class MainActivity extends Activity {
         advanced.addView(button("Copy service report",()->{if(report.length()==0){setStatus("No report to copy.");return;} ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("BLE service report",report.toString()));setStatus("Service report copied.");}));
 
 
-        // A shared transfer footer keeps progress, first-use scan results, and
-        // cancellation visible irrespective of the selected tab.
-        LinearLayout footer=column();footer.setBackgroundColor(PANEL);
+        // Transfer controls live outside the editing workspace. The same footer
+        // remains available on Device/Settings for manual diagnostics.
+        LinearLayout footer=column();transferFooter=footer;footer.setBackgroundColor(PANEL);
         footer.setPadding(dp(14),dp(5),dp(14),dp(5));shell.addView(footer);
         status=text("Ready to design.",12,MINT);status.setMaxLines(1);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);status.setPadding(0,dp(1),0,dp(1));
@@ -224,8 +229,11 @@ public class MainActivity extends Activity {
         cancelButton=button("Cancel",this::requestDisconnect);
         actions.addView(cancelButton,new LinearLayout.LayoutParams(dp(92),dp(48)));
         cancelButton.setVisibility(View.GONE);
+        continueButton=button("Continue editing",()->showPage(1));
+        buttonTone(continueButton,Color.TRANSPARENT);
+        footer.addView(continueButton,new LinearLayout.LayoutParams(-1,dp(44)));
 
-        LinearLayout nav=new LinearLayout(this);nav.setBackgroundColor(BG);
+        LinearLayout nav=new LinearLayout(this);bottomNav=nav;nav.setBackgroundColor(BG);
         nav.setPadding(dp(6),dp(3),dp(6),dp(3));shell.addView(nav);
         String[] titles={"Gallery","Designer","Device","Settings"};
         for(int i=0;i<titles.length;i++){
@@ -260,12 +268,15 @@ public class MainActivity extends Activity {
         b.setPadding(dp(2),0,dp(2),0);b.setTextSize(12);b.setSingleLine(true);return b;
     }
     private void showPage(int index){
+        if(index!=pageIndex&&(quickPending||transferBusy())){
+            Toast.makeText(this,"Finish or cancel the current upload first.",Toast.LENGTH_SHORT).show();return;
+        }
         if(toolDialog!=null)toolDialog.dismiss();
         pageIndex=index;
-        String[] titles={"My designs","Designer","My watch","Settings"};
+        String[] titles={"My designs","Designer","My watch","Settings","Finish design"};
         for(int i=0;i<pages.length;i++){
             pages[i].setVisibility(i==index?View.VISIBLE:View.GONE);
-            if(navButtons[i]!=null){
+            if(i<navButtons.length&&navButtons[i]!=null){
                 navButtons[i].setTextColor(i==index?MINT:MUTED);
                 buttonTone(navButtons[i],i==index?0xff203831:BG);
                 setIcon(navButtons[i],navIcons[i],i==index?MINT:MUTED,true);
@@ -273,11 +284,20 @@ public class MainActivity extends Activity {
             }
         }
         pageTitle.setText(titles[index]);
-        pageHeader.setVisibility(index==1?View.GONE:View.VISIBLE);
-        pageScroll.setVisibility(index==1?View.GONE:View.VISIBLE);
+        boolean workspace=index==1||index==FINISH_PAGE;
+        pageHeader.setVisibility(workspace?View.GONE:View.VISIBLE);
+        pageScroll.setVisibility(workspace?View.GONE:View.VISIBLE);
+        bottomNav.setVisibility(index==FINISH_PAGE?View.GONE:View.VISIBLE);
+        transferFooter.setVisibility(index==0||index==1?View.GONE:View.VISIBLE);
+        quickButton.setVisibility(index==FINISH_PAGE?View.VISIBLE:View.GONE);
+        continueButton.setVisibility(index==FINISH_PAGE?View.VISIBLE:View.GONE);
         if(index==0)refreshGallery();
         if(index==1)showCanvas();
-        if(quickButton!=null)quickButton.setVisibility(index==1||index==2?View.VISIBLE:View.GONE);
+        if(index==FINISH_PAGE){
+            finishName.setText(designName+"  •  466 × 466  •  "+AnalogDesign.MODES[analog.mode]);
+            updateSetupInfo();finishPreview.invalidate();
+        }
+        refreshInstall();updateWatchList();
         pageScroll.scrollTo(0,0);
     }
     private void showTool(int index){
@@ -336,6 +356,9 @@ public class MainActivity extends Activity {
     }
     @Override public void onBackPressed(){
         if(toolDialog!=null&&toolDialog.isShowing()){showCanvas();return;}
+        if(quickPending||transferBusy()){
+            Toast.makeText(this,"Finish or cancel the current upload first.",Toast.LENGTH_SHORT).show();return;
+        }
         if(pageIndex!=1){showPage(1);return;}
         super.onBackPressed();
     }
@@ -798,13 +821,16 @@ public class MainActivity extends Activity {
         modeInfo=text("466 × 466 • Digital",11,MUTED);modeInfo.setPadding(0,0,0,0);modeInfo.setSingleLine(true);nameBox.addView(modeInfo);
         modeInfo.setOnClickListener(view->{if(analog.mode!=AnalogDesign.ANALOG&&ClockSpacing.needsSpace(elements[0],elements[1]))fixClockSpacing();});
         undoButton=iconButton("Undo",R.drawable.ic_studio_undo,()->restoreHistory(false));redoButton=iconButton("Redo",R.drawable.ic_studio_redo,()->restoreHistory(true));
-        nameRow.addView(undoButton,new LinearLayout.LayoutParams(dp(48),dp(44)));
-        nameRow.addView(redoButton,new LinearLayout.LayoutParams(dp(48),dp(44)));
-        nameRow.addView(iconButton("Save",R.drawable.ic_studio_save,this::saveDesign),new LinearLayout.LayoutParams(dp(48),dp(44)));
+        nameRow.addView(undoButton,new LinearLayout.LayoutParams(dp(44),dp(44)));
+        nameRow.addView(redoButton,new LinearLayout.LayoutParams(dp(44),dp(44)));
+        nameRow.addView(iconButton("Save",R.drawable.ic_studio_save,this::saveDesign),new LinearLayout.LayoutParams(dp(44),dp(44)));
+        Button finish=iconButton("Finish design",R.drawable.ic_studio_finish,this::openFinish);
+        buttonTone(finish,MINT);setIcon(finish,R.drawable.ic_studio_finish,0xff10241e,true);
+        nameRow.addView(finish,new LinearLayout.LayoutParams(dp(44),dp(44)));
         canvasPage.addView(nameRow);
 
         face=new FaceView();face.setBackgroundColor(Color.TRANSPARENT);
-        // Only the canvas is flexible: controls and upload remain on screen.
+        // Only the canvas is flexible: editing controls remain on screen.
         canvasPage.addView(face,new LinearLayout.LayoutParams(-1,0,1));
         buildQuickInspector(canvasPage);
         LinearLayout tabs=new LinearLayout(this);canvasPage.addView(tabs);
@@ -874,6 +900,32 @@ public class MainActivity extends Activity {
             if(!canEdit())return;resetUnlockedElements();invalidateGeneratedDesign();syncElementControls();
         }));
     }
+    private void buildFinish(LinearLayout root){
+        LinearLayout heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.addView(iconButton("Back to designer",R.drawable.ic_studio_back,()->showPage(1)),
+            new LinearLayout.LayoutParams(dp(44),dp(44)));
+        LinearLayout title=column();heading.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        title.addView(text("Finish design",21,WHITE));
+        finishName=text("",12,MUTED);finishName.setSingleLine(true);
+        finishName.setEllipsize(android.text.TextUtils.TruncateAt.END);title.addView(finishName);
+        root.addView(heading);
+        finishPreview=new FaceView(true);
+        root.addView(finishPreview,new LinearLayout.LayoutParams(-1,0,1));
+        root.addView(text("Final preview · live data uses sample values where needed.",12,MUTED));
+        LinearLayout device=panel(root);
+        device.addView(text("Aolon GTR 3",17,WHITE));
+        finishDevice=text("",12,MINT);device.addView(finishDevice);
+    }
+    private void openFinish(){
+        if(!canEdit())return;
+        // Opening Finish is a review action only; no generation, scan or write.
+        showPage(FINISH_PAGE);
+        if(!quickPending&&!transferBusy()){
+            setStatus("Ready to upload. Tap Upload to watch.");
+            transferView.setText("The app will generate, verify and install your design.");
+            transferProgress.setProgress(0);
+        }
+    }
     private void buildGallery(LinearLayout root){
         root.addView(text("Design workspace",18,WHITE));
         root.addView(text("Save and reopen designs during this session. Designs are not stored after the app closes.",13,MUTED));
@@ -892,7 +944,7 @@ public class MainActivity extends Activity {
     }
     private void saveDesign(){
         if(!canEdit())return;
-        if(sessionDesigns.size()>=6){setStatus("Session gallery is full. Delete a design first (maximum 6).");return;}
+        if(sessionDesigns.size()>=6){Toast.makeText(this,"Session gallery is full. Delete a design first (maximum 6).",Toast.LENGTH_LONG).show();return;}
         final EditText name=new EditText(this);name.setSingleLine(true);
         name.setText(designName.equals("Untitled design")?"Design "+designSerial:designName);
         new AlertDialog.Builder(this).setTitle("Save session copy").setView(name)
@@ -904,7 +956,7 @@ public class MainActivity extends Activity {
                 if(n.length()>60)n=n.substring(0,60);
                 designSerial++;
                 sessionDesigns.add(new DesignSnapshot(n,background,preset,solidColor,elements,clockTypeface,clockFontName,sample,analog,lockMask,zoom,panX,panY,decorations));
-                designName=n;designTitle.setText(n);recordHistory();setStatus("Design saved in session gallery.");
+                designName=n;designTitle.setText(n);recordHistory();Toast.makeText(this,"Design saved in session gallery.",Toast.LENGTH_SHORT).show();
             }).show();
     }
     private void restoreEditorState(){
@@ -925,6 +977,11 @@ public class MainActivity extends Activity {
                 applySnapshot(design);
                 restoreEditorState();showPage(1);
             }),new LinearLayout.LayoutParams(0,-2,1));
+            row.addView(button("Upload",()->{
+                if(!canEdit())return;
+                applySnapshot(design);
+                restoreEditorState();openFinish();
+            }),new LinearLayout.LayoutParams(0,-2,1));
             row.addView(button("Delete",()->{
                 if(!canEdit())return;
                 new AlertDialog.Builder(this).setTitle("Delete session copy?")
@@ -938,7 +995,7 @@ public class MainActivity extends Activity {
         LinearLayout card=panel(root);
         card.addView(text("Aolon GTR 3",23,WHITE));card.addView(text("466 × 466 circular display",14,MUTED));
         setupInfo=text("",13,MINT);card.addView(setupInfo);
-        card.addView(text("Upload automatically connects, verifies the firmware and sends the current design. First use may ask you to select your watch.",14,MUTED));
+        card.addView(text("Tap the checkmark in Designer to review and upload. Automatic installation verifies the watch before sending your design.",14,MUTED));
         card.addView(button("Find nearby watches",()->{if(!quickPending&&!transferBusy())startScan();}));
         card.addView(button("Disconnect / stop scan",this::requestDisconnect));
         card.addView(button("Forget saved watch",()->{
@@ -948,7 +1005,7 @@ public class MainActivity extends Activity {
         root.addView(text("Use Settings for manual protocol diagnostics and transfer logs.",13,MUTED));
     }
     private LinearLayout buildSettings(LinearLayout root){
-        LinearLayout general=panel(root);general.addView(text("Face Studio v0.9.7.3",20,WHITE));
+        LinearLayout general=panel(root);general.addView(text("Face Studio v0.9.7.4",20,WHITE));
         general.addView(text("Standalone watch face compiler",14,MINT));
         general.addView(text("No original BIN is required. Digital, Analog and Hybrid uploads are supported; watch-side analog rotation remains experimental.",14,MUTED));
         LinearLayout advanced=panel(root);advanced.setVisibility(View.GONE);
@@ -958,7 +1015,8 @@ public class MainActivity extends Activity {
         return advanced;
     }
     private void updateWatchList(){
-        if(watchScroll!=null&&watchRows!=null)watchScroll.setVisibility(watchRows.getVisibility());
+        if(watchScroll!=null&&watchRows!=null)
+            watchScroll.setVisibility(pageIndex==FINISH_PAGE&&!quickPending?View.GONE:watchRows.getVisibility());
     }
     private int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+0.5f);}
     private TextView text(String s,int size,int color){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);t.setPadding(0,dp(5),0,dp(5));return t;}
@@ -1067,7 +1125,13 @@ public class MainActivity extends Activity {
         final int[] clockStripWidths=new int[2],clockStripHeights=new int[2],clockStripColors=new int[2];
         boolean dragging=false,draggingDecor=false;
         float dragDx,dragDy;
-        FaceView(){super(MainActivity.this);setContentDescription("Watch face preview. Select an element and drag it, or use the sliders.");setClickable(true);}
+        final boolean readOnly;
+        FaceView(){this(false);}
+        FaceView(boolean readOnly){
+            super(MainActivity.this);this.readOnly=readOnly;
+            setContentDescription(readOnly?"Final watch face preview":"Watch face preview. Select an element and drag it, or use the sliders.");
+            setClickable(!readOnly);
+        }
         private float displaySize(){return Math.min(getWidth(),getHeight())-dp(12);}
         @Override protected void onDraw(Canvas c){
             super.onDraw(c);
@@ -1075,7 +1139,7 @@ public class MainActivity extends Activity {
             c.save();c.translate((getWidth()-size)/2,(getHeight()-size)/2);c.scale(size/466,size/466);
             Path clip=new Path();clip.addCircle(233,233,231,Path.Direction.CW);c.clipPath(clip);
             paintBackground(c);paintDialMarkers(c);paintDecorations(c);
-            if(sample){
+            if(sample||readOnly){
                 p.setTypeface(Typeface.create("sans-serif-bold",Typeface.NORMAL));p.setTextAlign(Paint.Align.CENTER);
                 for(int i=0;i<ElementLayout.COUNT;i++){
                     ElementLayout.Element e=elements[i];
@@ -1099,7 +1163,7 @@ public class MainActivity extends Activity {
                         }else drawCentered(c,values[i],e.x,e.y,p);
                     }
                 }
-                if(quickTarget>=0&&quickTarget<5&&selectedDecor<0&&!elements[selectedElement].hidden&&!(analog.mode==AnalogDesign.ANALOG&&selectedElement<2)){
+                if(!readOnly&&quickTarget>=0&&quickTarget<5&&selectedDecor<0&&!elements[selectedElement].hidden&&!(analog.mode==AnalogDesign.ANALOG&&selectedElement<2)){
                 ElementLayout.Element e=elements[selectedElement];
                 int hw=ElementLayout.halfWidth(selectedElement,e),hh=ElementLayout.halfHeight(selectedElement,e);
                 p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.5f);
@@ -1110,13 +1174,13 @@ public class MainActivity extends Activity {
                 p.setPathEffect(null);p.setStyle(Paint.Style.FILL);
                 }
                 paintHands(c);
-                if(quickTarget>=5&&quickTarget<8&&analog.mode!=AnalogDesign.DIGITAL){
+                if(!readOnly&&quickTarget>=5&&quickTarget<8&&analog.mode!=AnalogDesign.DIGITAL){
                     p.setStyle(Paint.Style.STROKE);p.setColor(MINT);p.setStrokeWidth(1.5f);
                     c.drawCircle(analog.cx,analog.cy,10,p);p.setStyle(Paint.Style.FILL);
                 }
                 if(analog.mode!=AnalogDesign.DIGITAL)postInvalidateDelayed(1000);
             }
-            if(quickTarget>=10&&selectedDecor>=0&&selectedDecor<decorations.size()){
+            if(!readOnly&&quickTarget>=10&&selectedDecor>=0&&selectedDecor<decorations.size()){
                 Decoration d=decorations.get(selectedDecor);
                 if(d.visible){RectF r=decorationBounds(d,p);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2);
                     p.setColor(MINT);c.drawRect(r,p);p.setStyle(Paint.Style.FILL);}
@@ -1165,6 +1229,7 @@ public class MainActivity extends Activity {
         }
         @Override public boolean performClick(){super.performClick();return true;}
         @Override public boolean onTouchEvent(MotionEvent event){
+            if(readOnly)return false;
             float size=displaySize();
             if(size<=0)return false;
             float x=(event.getX()-(getWidth()-size)/2)*466/size;
@@ -1363,7 +1428,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this,"Digital clock spacing is already clear.",Toast.LENGTH_SHORT).show();return;
         }
         elements[0]=pair[0];elements[1]=pair[1];invalidateGeneratedDesign();syncElementControls();
-        setStatus("Digital clock spacing adjusted. Preview updated.");
+        Toast.makeText(this,"Digital clock spacing adjusted. Preview updated.",Toast.LENGTH_SHORT).show();
     }
     private void clockPreset(boolean horizontal,int scale){
         if(!canEdit()||locked(0)||locked(1))return;
@@ -1887,7 +1952,12 @@ public class MainActivity extends Activity {
             quickButton.setText("Upload to watch");
         }
         boolean active=quickPending||transferBusy();
-        if(cancelButton!=null)cancelButton.setVisibility(active?View.VISIBLE:View.GONE);
+        if(cancelButton!=null){
+            cancelButton.setVisibility(active||(pageIndex==FINISH_PAGE&&gattReady)?View.VISIBLE:View.GONE);
+            cancelButton.setText(active?"Cancel":"Disconnect");
+        }
+        if(continueButton!=null)continueButton.setEnabled(!active);
+        updateWatchList();
         if(transferProgress!=null)transferProgress.setVisibility(active?View.VISIBLE:View.GONE);
         if(transferView!=null)transferView.setVisibility(active?View.VISIBLE:View.GONE);
         syncQuickControls();
@@ -1899,13 +1969,15 @@ public class MainActivity extends Activity {
     private void updateSetupInfo(){
         if(setupInfo!=null)setupInfo.setText("Native compiler • No BIN required • "+
             (prefs().contains("verifiedWatch")?"Watch remembered":"Choose watch on first upload"));
+        if(finishDevice!=null)finishDevice.setText(prefs().contains("verifiedWatch")?
+            "Remembered watch • automatic connection":"Select your watch on first upload");
     }
     private static boolean isGtrName(String name){
         String n=name==null?"":name.toUpperCase(Locale.US).replace(" ","");
         return n.contains("AOLON")&&n.contains("GTR3");
     }
     private void requestQuickUpload(){
-        if(quickPending||transferBusy())return;
+        if(pageIndex!=FINISH_PAGE||quickPending||transferBusy())return;
         if(analog.mode!=AnalogDesign.DIGITAL&&!prefs().getBoolean("analogWarningAccepted",false)){
             new AlertDialog.Builder(this).setTitle("Experimental analog upload")
                 .setMessage("The analog format is inferred from compatible samples, but generated analog dials are not yet tested on your watch. Keep the watch charged and a working digital design available for recovery. Continue once to enable one-tap analog uploads.")
@@ -1922,8 +1994,10 @@ public class MainActivity extends Activity {
         }else startQuickUpload();
     }
     private void startQuickUpload(){
-        if(quickPending||transferBusy())return;
-        stopScan("");closeGatt();quickPending=true;refreshInstall();
+        if(pageIndex!=FINISH_PAGE||quickPending||transferBusy())return;
+        stopScan("");closeGatt();
+        watchRows.setVisibility(View.GONE);updateWatchList();
+        quickPending=true;refreshInstall();
         transferProgress.setProgress(0);
         updateSetupInfo();
         quickGenerateAndConnect();
@@ -2125,5 +2199,5 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(gattTimeout);handler.removeCallbacks(probeTimeout);gattReady=false;probeStage=0;probeTx=null;
         dialCompatible=false;dialQueryWritten=false;dialCapacity=0;negotiatedMtu=23;refreshInstall();BluetoothGatt old=gatt;gatt=null;if(old!=null){try{old.disconnect();}catch(Exception ignored){}try{old.close();}catch(Exception ignored){}}}
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==BT_PERMS){if(permitted()){if(quickPending)quickConnectOrScan();else startScan();}else if(quickPending)cancelQuick("Bluetooth permission is required.");else setStatus("Bluetooth permission is required to scan.");}}
-    @Override protected void onDestroy(){if(toolDialog!=null)toolDialog.dismiss();if(face!=null)face.releaseClockPreview();stopScan("");closeGatt();handler.removeCallbacksAndMessages(null);super.onDestroy();}
+    @Override protected void onDestroy(){if(toolDialog!=null)toolDialog.dismiss();if(face!=null)face.releaseClockPreview();if(finishPreview!=null)finishPreview.releaseClockPreview();stopScan("");closeGatt();handler.removeCallbacksAndMessages(null);super.onDestroy();}
 }
