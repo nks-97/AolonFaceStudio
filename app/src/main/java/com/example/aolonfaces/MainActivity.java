@@ -230,7 +230,7 @@ public class MainActivity extends Activity {
         String[] titles={"Gallery","Designer","Device","Settings"};
         for(int i=0;i<titles.length;i++){
             final int index=i;
-            navButtons[i]=iconButton(titles[i],navIcons[i],()->showPage(index));
+            navButtons[i]=labelIconButton(titles[i],navIcons[i],()->showPage(index));
             nav.addView(navButtons[i],new LinearLayout.LayoutParams(0,dp(48),1));
         }
         deviceRows=new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,names){
@@ -287,7 +287,7 @@ public class MainActivity extends Activity {
         for(int i=0;i<tools.length;i++){
             tools[i].setVisibility(i==index?View.VISIBLE:View.GONE);
             toolButtons[i].setTextColor(i==index?MINT:MUTED);
-            buttonTone(toolButtons[i],i==index?0xff203831:PANEL);
+            buttonTone(toolButtons[i],Color.TRANSPARENT);
             setIcon(toolButtons[i],toolIcons[i],i==index?MINT:MUTED,true);
             toolButtons[i].setSelected(i==index);
         }
@@ -325,7 +325,7 @@ public class MainActivity extends Activity {
     private void resetToolButtons(){
         for(int i=0;i<toolButtons.length;i++){
             Button b=toolButtons[i];if(b==null)continue;
-            b.setSelected(false);b.setTextColor(WHITE);buttonTone(b,PANEL);setIcon(b,toolIcons[i],MINT,true);
+            b.setSelected(false);b.setTextColor(WHITE);buttonTone(b,Color.TRANSPARENT);setIcon(b,toolIcons[i],MINT,true);
         }
     }
     private void showCanvas(){
@@ -392,7 +392,7 @@ public class MainActivity extends Activity {
         int n=quickTarget;
         if(n<5){
             if(!canEdit()||locked(n)){showTool(2);return;}
-            String[] names={"Original color","White","Amber","Cyan","Mint","Red","Yellow","Custom HEX…","Reset element","All layers"};
+            String[] names=n<2?new String[]{"Original color","White","Amber","Cyan","Mint","Red","Yellow","Custom HEX…","Reset element","All layers","Fix digital clock spacing"}:new String[]{"Original color","White","Amber","Cyan","Mint","Red","Yellow","Custom HEX…","Reset element","All layers"};
             int[] colors={-1,0xffffffff,0xffff9900,0xff00bfff,0xff79e2ca,0xffff4040,0xffffe044};
             new AlertDialog.Builder(this).setTitle(targetName(n)).setItems(names,(d,i)->{
                 if(!canEdit()||locked(n))return;
@@ -402,6 +402,7 @@ public class MainActivity extends Activity {
                     if(canEdit()&&!locked(n)){selectElement(n);changeElement(elements[n].color(ElementLayout.rgb565(c)));}
                 });
                 else if(i==8)changeElement(ElementLayout.defaults()[n]);
+                else if(i==10)fixClockSpacing();
                 else showTool(2);
             }).setNegativeButton("Cancel",null).show();
         }else if(n<8)showTool(1);
@@ -410,10 +411,10 @@ public class MainActivity extends Activity {
         else editDecoration(n-10);
     }
     private void buildQuickInspector(LinearLayout root){
-        LinearLayout inspector=column();inspector.setBackground(rounded(PANEL,12));
+        LinearLayout inspector=column();inspector.setBackgroundColor(Color.TRANSPARENT);
         inspector.setPadding(dp(4),0,dp(4),0);root.addView(inspector);
         LinearLayout selection=new LinearLayout(this);selection.setGravity(Gravity.CENTER_VERTICAL);inspector.addView(selection);
-        targetButton=compactButton("Select layer",this::pickQuickTarget);
+        targetButton=compactButton("Select layer",this::pickQuickTarget);buttonTone(targetButton,Color.TRANSPARENT);
         targetButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
         selection.addView(targetButton,new LinearLayout.LayoutParams(0,dp(44),1));
         visibilityButton=iconButton("Hide",R.drawable.ic_studio_eye,this::quickToggle);
@@ -424,11 +425,11 @@ public class MainActivity extends Activity {
             quickRows[i]=row;inspector.addView(row,new LinearLayout.LayoutParams(-1,dp(44)));
             TextView label=text("",12,MUTED);label.setPadding(0,0,0,0);quickLabels[i]=label;
             row.addView(label,new LinearLayout.LayoutParams(dp(48),-2));
-            Button minus=compactButton("−",()->nudgeQuick(axis,-1));minus.setContentDescription("Decrease value");
+            Button minus=compactButton("−",()->nudgeQuick(axis,-1));buttonTone(minus,Color.TRANSPARENT);minus.setContentDescription("Decrease value");
             quickMinus[i]=minus;row.addView(minus,new LinearLayout.LayoutParams(dp(40),-1));
             SeekBar bar=new SeekBar(this);bar.setPadding(dp(8),0,dp(8),0);quickBars[i]=bar;
             row.addView(bar,new LinearLayout.LayoutParams(0,-1,1));
-            Button plus=compactButton("+",()->nudgeQuick(axis,1));plus.setContentDescription("Increase value");
+            Button plus=compactButton("+",()->nudgeQuick(axis,1));buttonTone(plus,Color.TRANSPARENT);plus.setContentDescription("Increase value");
             quickPlus[i]=plus;row.addView(plus,new LinearLayout.LayoutParams(dp(40),-1));
             TextView val=text("",12,MINT);val.setGravity(Gravity.CENTER);val.setPadding(0,0,0,0);
             quickValues[i]=val;row.addView(val,new LinearLayout.LayoutParams(dp(46),-1));
@@ -460,12 +461,14 @@ public class MainActivity extends Activity {
         int n=quickTarget;
         selectedDecor=n>=10?n-10:-1;
         if(n<5)selectedElement=n;else if(n<8)selectedHand=n-5;
+        updateModeLabel();
         syncingQuick=true;
         try{
             boolean enabled=!targetLocked(n)&&!quickPending&&!transferBusy();
             targetButton.setText(targetName(n)+(targetLocked(n)?" • locked":!targetVisible(n)?" • hidden":"")+"  ▾");
             visibilityButton.setVisibility(n==9?View.GONE:View.VISIBLE);
-            visibilityButton.setText(targetVisible(n)?"Hide":"Show");visibilityButton.setContentDescription(targetVisible(n)?"Hide selected layer":"Show selected layer");
+            visibilityButton.setContentDescription(targetVisible(n)?"Hide selected layer":"Show selected layer");
+            if(android.os.Build.VERSION.SDK_INT>=26)visibilityButton.setTooltipText(visibilityButton.getContentDescription());
             setIcon(visibilityButton,targetVisible(n)?R.drawable.ic_studio_eye:R.drawable.ic_studio_eye_off,WHITE,true);visibilityButton.setEnabled(enabled);
             if(n<5){
                 ElementLayout.Element e=elements[n];
@@ -793,13 +796,14 @@ public class MainActivity extends Activity {
         designTitle=text(designName,16,WHITE);designTitle.setSingleLine(true);designTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         designTitle.setPadding(0,0,0,0);nameBox.addView(designTitle);
         modeInfo=text("466 × 466 • Digital",11,MUTED);modeInfo.setPadding(0,0,0,0);modeInfo.setSingleLine(true);nameBox.addView(modeInfo);
+        modeInfo.setOnClickListener(view->{if(analog.mode!=AnalogDesign.ANALOG&&ClockSpacing.needsSpace(elements[0],elements[1]))fixClockSpacing();});
         undoButton=iconButton("Undo",R.drawable.ic_studio_undo,()->restoreHistory(false));redoButton=iconButton("Redo",R.drawable.ic_studio_redo,()->restoreHistory(true));
         nameRow.addView(undoButton,new LinearLayout.LayoutParams(dp(48),dp(44)));
         nameRow.addView(redoButton,new LinearLayout.LayoutParams(dp(48),dp(44)));
         nameRow.addView(iconButton("Save",R.drawable.ic_studio_save,this::saveDesign),new LinearLayout.LayoutParams(dp(48),dp(44)));
         canvasPage.addView(nameRow);
 
-        face=new FaceView();face.setBackground(rounded(0xff090c10,16));
+        face=new FaceView();face.setBackgroundColor(Color.TRANSPARENT);
         // Only the canvas is flexible: controls and upload remain on screen.
         canvasPage.addView(face,new LinearLayout.LayoutParams(-1,0,1));
         buildQuickInspector(canvasPage);
@@ -861,6 +865,7 @@ public class MainActivity extends Activity {
         styles.addView(button("Horizontal",()->{if(canEdit())clockPreset(true,100);}));
         styles.addView(button("Stacked",()->{if(canEdit())clockPreset(false,100);}));
         styles.addView(button("Minimal",()->{if(canEdit())clockPreset(true,75);}));
+        styles.addView(button("Fix digital clock spacing",this::fixClockSpacing));
         styles.addView(text("Digital layouts keep the clock live on the watch. Adjust digital elements in Elements.",13,MUTED));
         previewCheck=new CheckBox(this);previewCheck.setText("Show live-element preview");
         previewCheck.setTextColor(WHITE);previewCheck.setChecked(sample);
@@ -943,7 +948,7 @@ public class MainActivity extends Activity {
         root.addView(text("Use Settings for manual protocol diagnostics and transfer logs.",13,MUTED));
     }
     private LinearLayout buildSettings(LinearLayout root){
-        LinearLayout general=panel(root);general.addView(text("Face Studio v0.9.7",20,WHITE));
+        LinearLayout general=panel(root);general.addView(text("Face Studio v0.9.7.3",20,WHITE));
         general.addView(text("Standalone watch face compiler",14,MINT));
         general.addView(text("No original BIN is required. Digital, Analog and Hybrid uploads are supported; watch-side analog rotation remains experimental.",14,MUTED));
         LinearLayout advanced=panel(root);advanced.setVisibility(View.GONE);
@@ -960,7 +965,7 @@ public class MainActivity extends Activity {
     private void buttonTone(Button b,int color){
         // Explicit rounded ripple drawable, rather than tinting the platform's rectangular button.
         android.graphics.drawable.StateListDrawable fill=new android.graphics.drawable.StateListDrawable();
-        int disabled=0xff000000|(((color&0x00fefefe)>>>1)+((BG&0x00fefefe)>>>1));
+        int disabled=color==Color.TRANSPARENT?Color.TRANSPARENT:0xff000000|(((color&0x00fefefe)>>>1)+((BG&0x00fefefe)>>>1));
         fill.addState(new int[]{-android.R.attr.state_enabled},rounded(disabled,10));
         fill.addState(new int[0],rounded(color,10));
         android.graphics.drawable.RippleDrawable ripple=new android.graphics.drawable.RippleDrawable(
@@ -971,11 +976,33 @@ public class MainActivity extends Activity {
     }
     private void setIcon(Button b,int res,int color,boolean stacked){
         android.graphics.drawable.Drawable d=getDrawable(res).mutate();
-        d.setTint(color);int edge=dp(stacked?17:20);d.setBounds(0,0,edge,edge);
+        d.setTint(color);
+        if(b instanceof StudioIconButton){((StudioIconButton)b).setGlyph(d);return;}
+        int edge=dp(stacked?17:20);d.setBounds(0,0,edge,edge);
         if(stacked){b.setCompoundDrawables(null,d,null,null);b.setCompoundDrawablePadding(dp(1));}
         else {b.setCompoundDrawables(d,null,null,null);b.setCompoundDrawablePadding(dp(8));}
     }
+    // A real vector drawable is drawn at the exact centre, not a text character.
+    private class StudioIconButton extends Button {
+        private android.graphics.drawable.Drawable glyph;
+        StudioIconButton(){super(MainActivity.this);setText("");setAllCaps(false);
+            setMinWidth(0);setMinimumWidth(0);setMinHeight(0);setMinimumHeight(0);setPadding(0,0,0,0);}
+        void setGlyph(android.graphics.drawable.Drawable value){glyph=value;invalidate();}
+        @Override protected void onDraw(Canvas c){
+            super.onDraw(c);
+            if(glyph==null)return;
+            int edge=Math.min(dp(24),Math.min(getWidth(),getHeight()));
+            int x=(getWidth()-edge)/2,y=(getHeight()-edge)/2;
+            glyph.setBounds(x,y,x+edge,y+edge);glyph.setAlpha(isEnabled()?255:90);glyph.draw(c);
+        }
+    }
     private Button iconButton(String label,int res,Runnable action){
+        Button b=new StudioIconButton();buttonTone(b,Color.TRANSPARENT);
+        b.setContentDescription(label);
+        if(android.os.Build.VERSION.SDK_INT>=26)b.setTooltipText(label);
+        b.setOnClickListener(view->action.run());setIcon(b,res,MINT,true);return b;
+    }
+    private Button labelIconButton(String label,int res,Runnable action){
         Button b=compactButton(label,action);b.setTextSize(10);b.setGravity(Gravity.CENTER);
         b.setContentDescription(label);setIcon(b,res,MINT,true);return b;
     }
@@ -1035,6 +1062,9 @@ public class MainActivity extends Activity {
     }
     private class FaceView extends View {
         final Paint p=new Paint(3);
+        final Bitmap[] clockStrips=new Bitmap[2];
+        final Typeface[] clockStripFonts=new Typeface[2];
+        final int[] clockStripWidths=new int[2],clockStripHeights=new int[2],clockStripColors=new int[2];
         boolean dragging=false,draggingDecor=false;
         float dragDx,dragDy;
         FaceView(){super(MainActivity.this);setContentDescription("Watch face preview. Select an element and drag it, or use the sliders.");setClickable(true);}
@@ -1058,11 +1088,15 @@ public class MainActivity extends Activity {
                         drawCentered(c,"12",e.x-sep,e.y,p);drawCentered(c,"26",e.x+sep,e.y,p);
                     }else{
                         String[] values={"10","08","","SAT","0"};
-                        if(analog.mode==AnalogDesign.HYBRID&&i<2){
-                            Calendar now=Calendar.getInstance();
-                            values[i]=String.format(Locale.US,"%02d",now.get(i==0?Calendar.HOUR_OF_DAY:Calendar.MINUTE));
-                        }
-                        drawCentered(c,values[i],e.x,e.y,p);
+                        if(i<2){
+                            if(analog.mode==AnalogDesign.HYBRID){
+                                Calendar now=Calendar.getInstance();
+                                // The photographed GTR 3 shows 12-hour hybrid digits.
+                                int hour=now.get(Calendar.HOUR);
+                                values[i]=String.format(Locale.US,"%02d",i==0?(hour==0?12:hour):now.get(Calendar.MINUTE));
+                            }
+                            drawClockGlyphs(c,i,e,values[i]);
+                        }else drawCentered(c,values[i],e.x,e.y,p);
                     }
                 }
                 if(quickTarget>=0&&quickTarget<5&&selectedDecor<0&&!elements[selectedElement].hidden&&!(analog.mode==AnalogDesign.ANALOG&&selectedElement<2)){
@@ -1088,6 +1122,43 @@ public class MainActivity extends Activity {
                     p.setColor(MINT);c.drawRect(r,p);p.setStyle(Paint.Style.FILL);}
             }
             c.restore();
+        }
+        private void drawClockGlyphs(Canvas c,int i,ElementLayout.Element e,String value){
+            Typeface tf=clockTypeface!=null?clockTypeface:Typeface.create("sans-serif",Typeface.BOLD);
+            int w=NativeDial.width(i,elements),h=NativeDial.height(i,elements);
+            int color=NativeDial.previewClockColor(i,elements);
+            try{
+                if(clockStrips[i]==null||!tf.equals(clockStripFonts[i])||w!=clockStripWidths[i]||
+                   h!=clockStripHeights[i]||color!=clockStripColors[i]){
+                    byte[] mask=renderNativeFrames(tf,w,h,NativeDial.frames(i));
+                    int[] pixels=new int[mask.length];
+                    for(int k=0;k<pixels.length;k++){
+                        int a=((mask[k]&255)+8)/17*17;
+                        pixels[k]=a==0?0:(a<<24)|(color&0xffffff);
+                    }
+                    Bitmap next=Bitmap.createBitmap(pixels,w,mask.length/w,Bitmap.Config.ARGB_8888);
+                    next.setDensity(Bitmap.DENSITY_NONE);
+                    if(clockStrips[i]!=null)clockStrips[i].recycle();
+                    clockStrips[i]=next;clockStripFonts[i]=tf;clockStripWidths[i]=w;
+                    clockStripHeights[i]=h;clockStripColors[i]=color;
+                }
+                // Two adjacent fixed-width frames, matching the native digit group.
+                Paint glyphPaint=new Paint(Paint.FILTER_BITMAP_FLAG);
+                for(int k=0;k<2;k++){
+                    int frame=3+value.charAt(k)-'0';
+                    float left=e.x-w+k*w,top=e.y-h/2f;
+                    c.drawBitmap(clockStrips[i],new Rect(0,frame*h,w,(frame+1)*h),
+                        new RectF(left,top,left+w,top+h),glyphPaint);
+                }
+            }catch(IOException|RuntimeException ex){
+                // Do not silently depict a different font when it cannot be compiled.
+                p.setColor(0xffffa060);p.setTextSize(18);drawCentered(c,"Font error",e.x,e.y,p);
+            }
+        }
+        void releaseClockPreview(){
+            for(int i=0;i<clockStrips.length;i++)if(clockStrips[i]!=null){
+                clockStrips[i].recycle();clockStrips[i]=null;
+            }
         }
         private void drawCentered(Canvas c,String value,float x,float y,Paint paint){
             c.drawText(value,x,y-(paint.ascent()+paint.descent())/2,paint);
@@ -1273,6 +1344,27 @@ public class MainActivity extends Activity {
         fontInfo.setText("Clock font: "+clockFontName);
         invalidateGeneratedDesign();face.invalidate();
     }
+    private void updateModeLabel(){
+        if(modeInfo==null)return;
+        boolean close=analog.mode!=AnalogDesign.ANALOG&&ClockSpacing.needsSpace(elements[0],elements[1]);
+        modeInfo.setText("466 × 466 • "+AnalogDesign.MODES[analog.mode]+(close?" • Fix spacing":""));
+        modeInfo.setTextColor(close?0xffffa060:MUTED);
+        modeInfo.setContentDescription(close?"Clock digits too close. Tap to fix spacing.":modeInfo.getText());
+    }
+    private void fixClockSpacing(){
+        if(!canEdit()||locked(0)||locked(1)||analog.mode==AnalogDesign.ANALOG){
+            Toast.makeText(this,"Show and unlock both digital groups first.",Toast.LENGTH_SHORT).show();return;
+        }
+        ElementLayout.Element[] pair=ClockSpacing.separate(elements[0],elements[1]);
+        if(pair==null){
+            Toast.makeText(this,"Not enough room on this row. Move the clock inward or reduce size.",Toast.LENGTH_LONG).show();return;
+        }
+        if(pair[0]==elements[0]&&pair[1]==elements[1]){
+            Toast.makeText(this,"Digital clock spacing is already clear.",Toast.LENGTH_SHORT).show();return;
+        }
+        elements[0]=pair[0];elements[1]=pair[1];invalidateGeneratedDesign();syncElementControls();
+        setStatus("Digital clock spacing adjusted. Preview updated.");
+    }
     private void clockPreset(boolean horizontal,int scale){
         if(!canEdit()||locked(0)||locked(1))return;
         elements[0]=ElementLayout.clamp(0,elements[0].size(scale).position(horizontal?176:233,horizontal?154:150));
@@ -1353,6 +1445,9 @@ public class MainActivity extends Activity {
     }
     private void addMarkerControls(LinearLayout root){
         root.addView(text("Dial marks",19,WHITE));
+        root.addView(button("Clean dial • no marks or rings",()->{
+            if(canEdit()&&!locked(MARK_LOCK))analogChanged(analog.showMarkers(false).markers(0));
+        }));
         root.addView(text("Choose a style, color, ring radius and mark size. These are drawn on your photo, solid color or gradient and included in the generated BIN.",13,MUTED));
         styleMarksCheck=new CheckBox(this);styleMarksCheck.setText("Show dial marks");styleMarksCheck.setTextColor(WHITE);root.addView(styleMarksCheck);
         styleMarksCheck.setOnCheckedChangeListener((v,b)->{
@@ -1404,7 +1499,7 @@ public class MainActivity extends Activity {
             centerX.setProgress(analog.cx-193);centerY.setProgress(analog.cy-193);
             secondCheck.setChecked(analog.handSelected(selectedHand));
             analogInfo.setText(AnalogDesign.HANDS[selectedHand]+" • "+h.length+" px length • "+h.width+" px width • Pivot "+analog.cx+", "+analog.cy);
-            modeInfo.setText("466 × 466 • "+AnalogDesign.MODES[analog.mode]);
+            updateModeLabel();
             if(analog.mode!=AnalogDesign.DIGITAL)refreshHandSprites();
             face.invalidate();refreshInstall();
         }finally{syncingAnalog=false;syncQuickControls();}
@@ -2030,5 +2125,5 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(gattTimeout);handler.removeCallbacks(probeTimeout);gattReady=false;probeStage=0;probeTx=null;
         dialCompatible=false;dialQueryWritten=false;dialCapacity=0;negotiatedMtu=23;refreshInstall();BluetoothGatt old=gatt;gatt=null;if(old!=null){try{old.disconnect();}catch(Exception ignored){}try{old.close();}catch(Exception ignored){}}}
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==BT_PERMS){if(permitted()){if(quickPending)quickConnectOrScan();else startScan();}else if(quickPending)cancelQuick("Bluetooth permission is required.");else setStatus("Bluetooth permission is required to scan.");}}
-    @Override protected void onDestroy(){if(toolDialog!=null)toolDialog.dismiss();stopScan("");closeGatt();handler.removeCallbacksAndMessages(null);super.onDestroy();}
+    @Override protected void onDestroy(){if(toolDialog!=null)toolDialog.dismiss();if(face!=null)face.releaseClockPreview();stopScan("");closeGatt();handler.removeCallbacksAndMessages(null);super.onDestroy();}
 }

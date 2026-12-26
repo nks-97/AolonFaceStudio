@@ -22,6 +22,11 @@ final class NativeDial {
     private static final int[] TYPES={0x1002,0x2502,0x2502,0x0504,0x4004,0x0604,0x0204,0x0304,0x1102};
     private static final int[] COUNTS={1,0x107,7,14,0x20e,14,14,14,1};
     private static final int[] RESOURCE={-1,WEEK_ZH,WEEK_EN,HOUR,STEPS,MINUTE,DATE,DATE,-1};
+    static int previewClockColor(int i,ElementLayout.Element[] d){
+        if(i!=HOUR&&i!=MINUTE)throw new IllegalArgumentException("Clock group required");
+        int c=d[GROUP[i]].rgb<0?COLORS[i]:d[GROUP[i]].rgb;
+        return 0xff000000|(((c>>>11)&31)*255/31<<16)|(((c>>>5)&63)*255/63<<8)|((c&31)*255/31);
+    }
     static int group(int i){return GROUP[i];}
     static String[] frames(int i){return i==WEEK_EN?EN.clone():i==WEEK_ZH?ZH.clone():NUMERIC.clone();}
     static int width(int i,ElementLayout.Element[] d){return ElementLayout.scaled(W[i],d[GROUP[i]].scale);}
