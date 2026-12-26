@@ -22,6 +22,16 @@ public class MainActivity extends Activity {
     private final ArrayList<String> names=new ArrayList<>();
     private final StringBuilder report=new StringBuilder();
     private BluetoothAdapter adapter; private BluetoothLeScanner scanner; private BluetoothGatt gatt;
+    private boolean gattReady=false;
+    private int probeStage=0;
+    private BluetoothGattCharacteristic probeTx;
+    private final Runnable probeTimeout=()->{
+        if(probeStage>0 && probeStage<6){
+            probeLog("Probe timed out; disconnecting to clear pending operations.");
+            closeGatt();
+            setStatus("Protocol test timed out. Reconnect before trying again.");
+        }
+    };
     private boolean scanning=false; private FaceView face; private Bitmap background; private TextView status, reportView;
     private ArrayAdapter<String> deviceRows; private int preset=0; private boolean sample=true;
     private static final int PHOTO=10, SAVE=11, BT_PERMS=12, BT_ON=13, BIN=14;
@@ -47,6 +57,7 @@ public class MainActivity extends Activity {
         root.addView(text("Bluetooth explorer",25,WHITE)); root.addView(text("Discover services on your own watch. This tool does not send watch-face or firmware commands.",14,MUTED));
         root.addView(button("Scan nearby BLE devices",this::startScan)); root.addView(button("Stop scan / disconnect",()->{stopScan("Stopped.");closeGatt();}));
         status=text("Not connected.",14,MINT); root.addView(status);
+        root.addView(button("Test GTR 3 protocol",this::startProbe));
         LinearLayout list=new LinearLayout(this); list.setOrientation(1); root.addView(list);
         deviceRows=new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,names){@Override public void notifyDataSetChanged(){super.notifyDataSetChanged();list.removeAllViews();for(int i=0;i<names.size();i++){final int n=i;list.addView(button(names.get(i),()->connect(n)));}}};
         reportView=text("No service report yet.",12,MUTED); reportView.setTextIsSelectable(true);root.addView(reportView);
@@ -91,8 +102,115 @@ public class MainActivity extends Activity {
     private final ScanCallback callback=new ScanCallback(){@Override public void onScanResult(int t,ScanResult result){runOnUiThread(()->{if(!scanning)return;BluetoothDevice d=result.getDevice();String key=d.getAddress();if(devices.containsKey(key))return;String name=result.getScanRecord()==null?null:result.getScanRecord().getDeviceName();if(name==null)name=d.getName();devices.put(key,d);names.add((name==null?"Unnamed BLE device":name)+" • "+key);deviceRows.notifyDataSetChanged();});}@Override public void onScanFailed(int error){runOnUiThread(()->stopScan("Scan failed: "+error));}};
     private void stopScan(String message){handler.removeCallbacks(scanTimeout);if(scanning&&scanner!=null){try{scanner.stopScan(callback);}catch(Exception ignored){}}scanning=false;if(!message.isEmpty()&&status!=null)setStatus(message);}
     private void connect(int index){if(!permitted())return;stopScan("");closeGatt();BluetoothDevice d=new ArrayList<>(devices.values()).get(index);setStatus("Connecting for service discovery…");try{gatt=d.connectGatt(this,false,gattCallback,BluetoothDevice.TRANSPORT_LE);if(gatt==null){setStatus("Could not connect.");return;}handler.postDelayed(gattTimeout,20000);}catch(Exception e){setStatus("Connection error: "+e.getMessage());}}
-    private final BluetoothGattCallback gattCallback=new BluetoothGattCallback(){@Override public void onConnectionStateChange(BluetoothGatt g,int code,int state){runOnUiThread(()->{if(g!=gatt)return;if(code==BluetoothGatt.GATT_SUCCESS&&state==BluetoothProfile.STATE_CONNECTED){setStatus("Connected. Discovering services…");try{if(!g.discoverServices()){closeGatt();setStatus("Service discovery could not start.");}}catch(Exception e){closeGatt();setStatus("Discovery failed.");}}else{closeGatt();setStatus("Disconnected (status "+code+").");}});}@Override public void onServicesDiscovered(BluetoothGatt g,int code){runOnUiThread(()->{if(g!=gatt)return;handler.removeCallbacks(gattTimeout);if(code!=BluetoothGatt.GATT_SUCCESS){closeGatt();setStatus("Service discovery failed: "+code);return;}report.setLength(0);report.append("BLE GATT service report (device address omitted)\n");for(BluetoothGattService service:g.getServices()){report.append("Service ").append(service.getUuid()).append('\n');for(BluetoothGattCharacteristic ch:service.getCharacteristics()){report.append("  Characteristic ").append(ch.getUuid()).append(" properties=0x").append(Integer.toHexString(ch.getProperties())).append('\n');for(BluetoothGattDescriptor desc:ch.getDescriptors())report.append("    Descriptor ").append(desc.getUuid()).append('\n');}}reportView.setText(report.toString());setStatus("Connected to watch. Services discovered successfully.");});}};
-    private void closeGatt(){handler.removeCallbacks(gattTimeout);BluetoothGatt old=gatt;gatt=null;if(old!=null){try{old.disconnect();}catch(Exception ignored){}try{old.close();}catch(Exception ignored){}}}
+    private final BluetoothGattCallback gattCallback=new BluetoothGattCallback(){@Override public void onConnectionStateChange(BluetoothGatt g,int code,int state){runOnUiThread(()->{if(g!=gatt)return;if(code==BluetoothGatt.GATT_SUCCESS&&state==BluetoothProfile.STATE_CONNECTED){setStatus("Connected. Discovering services…");try{if(!g.discoverServices()){closeGatt();setStatus("Service discovery could not start.");}}catch(Exception e){closeGatt();setStatus("Discovery failed.");}}else{closeGatt();setStatus("Disconnected (status "+code+").");}});}@Override public void onServicesDiscovered(BluetoothGatt g,int code){runOnUiThread(()->{if(g!=gatt)return;handler.removeCallbacks(gattTimeout);if(code!=BluetoothGatt.GATT_SUCCESS){closeGatt();setStatus("Service discovery failed: "+code);return;}report.setLength(0);report.append("BLE GATT service report (device address omitted)\n");for(BluetoothGattService service:g.getServices()){report.append("Service ").append(service.getUuid()).append('\n');for(BluetoothGattCharacteristic ch:service.getCharacteristics()){report.append("  Characteristic ").append(ch.getUuid()).append(" properties=0x").append(Integer.toHexString(ch.getProperties())).append('\n');for(BluetoothGattDescriptor desc:ch.getDescriptors())report.append("    Descriptor ").append(desc.getUuid()).append('\n');}}reportView.setText(report.toString());gattReady=true;setStatus("Connected to watch. Services discovered successfully.");});}
+        @Override public void onMtuChanged(BluetoothGatt g,int mtu,int code){
+            runOnUiThread(()->{if(g!=gatt||probeStage!=1)return;
+                probeLog("MTU: "+mtu+" (status "+code+")");
+                subscribeProbe(g,2);
+            });
+        }
+        @Override public void onDescriptorWrite(BluetoothGatt g,BluetoothGattDescriptor d,int code){
+            final UUID id=d.getCharacteristic().getUuid();
+            runOnUiThread(()->{
+                if(g!=gatt||(probeStage!=2&&probeStage!=3))return;
+                if(!id.equals(shortUuid(probeStage==2?0x33f2:0x34f2)))return;
+                if(code!=BluetoothGatt.GATT_SUCCESS){failProbe("CCCD write failed: "+code);return;}
+                probeLog("Notifications enabled: "+id);
+                if(probeStage==2)subscribeProbe(g,3);else sendVersionProbe(g);
+            });
+        }
+        @Override public void onCharacteristicWrite(BluetoothGatt g,BluetoothGattCharacteristic c,int code){
+            final UUID id=c.getUuid();
+            runOnUiThread(()->{if(g!=gatt||probeStage!=4||!id.equals(shortUuid(0x33f1)))return;
+                if(code!=BluetoothGatt.GATT_SUCCESS){failProbe("A1 write failed: "+code);return;}
+                probeStage=5;probeLog("A1 write acknowledged; waiting for firmware reply.");
+            });
+        }
+        @Override public void onCharacteristicChanged(BluetoothGatt g,BluetoothGattCharacteristic c){
+            byte[] value=c.getValue();if(value!=null)receiveVersionProbe(g,c.getUuid(),value.clone());
+        }
+        @Override public void onCharacteristicChanged(BluetoothGatt g,BluetoothGattCharacteristic c,byte[] value){
+            if(value!=null)receiveVersionProbe(g,c.getUuid(),value.clone());
+        }
+    };
+    private static UUID shortUuid(int value){
+        return UUID.fromString(String.format(Locale.US,"0000%04x-0000-1000-8000-00805f9b34fb",value));
+    }
+    private BluetoothGattCharacteristic probeChar(BluetoothGatt g,int service,int characteristic){
+        BluetoothGattService s=g.getService(shortUuid(service));
+        return s==null?null:s.getCharacteristic(shortUuid(characteristic));
+    }
+    private void probeLog(String line){
+        report.append(line).append('\n');reportView.setText(report.toString());
+    }
+    private void failProbe(String reason){
+        probeLog(reason);closeGatt();setStatus("Protocol test failed. Reconnect to try again.");
+    }
+    private void startProbe(){
+        if(!permitted()||gatt==null||!gattReady){setStatus("Connect to GTR 3 first.");return;}
+        if(probeStage!=0){setStatus("Test already started. Reconnect to repeat it.");return;}
+        try{
+            String name=gatt.getDevice().getName();
+            String normalized=name==null?"":name.toUpperCase(Locale.US).replace(" ","");
+            if(!normalized.contains("AOLON")||!normalized.contains("GTR3")){
+                setStatus("Select the named Aolon GTR 3 device first.");return;
+            }
+            probeTx=probeChar(gatt,0x55ff,0x33f1);
+            BluetoothGattCharacteristic rx=probeChar(gatt,0x55ff,0x33f2);
+            BluetoothGattCharacteristic dataRx=probeChar(gatt,0x56ff,0x34f2);
+            if(probeTx==null||rx==null||dataRx==null||
+                    (probeTx.getProperties()&BluetoothGattCharacteristic.PROPERTY_WRITE)==0){
+                setStatus("Required GTR 3 command channels are missing.");return;
+            }
+            probeLog("\nProtocol test: firmware query only; no watch face or firmware files.");
+            probeStage=1;setStatus("Testing Bluetooth protocol...");
+            handler.postDelayed(probeTimeout,20000);
+            if(!gatt.requestMtu(247)){
+                probeLog("MTU request not started; using existing MTU.");
+                subscribeProbe(gatt,2);
+            }
+        }catch(Exception e){failProbe("Probe error: "+e.getMessage());}
+    }
+    @SuppressWarnings("deprecation")
+    private void subscribeProbe(BluetoothGatt g,int stage){
+        probeStage=stage;
+        try{
+            BluetoothGattCharacteristic c=stage==2?probeChar(g,0x55ff,0x33f2):probeChar(g,0x56ff,0x34f2);
+            BluetoothGattDescriptor d=c==null?null:c.getDescriptor(shortUuid(0x2902));
+            if(d==null||(c.getProperties()&BluetoothGattCharacteristic.PROPERTY_NOTIFY)==0||
+                    !g.setCharacteristicNotification(c,true)){
+                failProbe("Cannot enable notifications.");return;
+            }
+            d.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+            if(!g.writeDescriptor(d))failProbe("CCCD write could not start.");
+        }catch(Exception e){failProbe("Notification setup error: "+e.getMessage());}
+    }
+    @SuppressWarnings("deprecation")
+    private void sendVersionProbe(BluetoothGatt g){
+        probeStage=4;
+        try{
+            probeTx.setWriteType(BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+            probeTx.setValue(new byte[]{(byte)0xa1});
+            probeLog("TX 33F1: A1 (firmware-version query)");
+            if(!g.writeCharacteristic(probeTx))failProbe("A1 write could not start.");
+        }catch(Exception e){failProbe("A1 error: "+e.getMessage());}
+    }
+    private void receiveVersionProbe(BluetoothGatt g,UUID id,byte[] value){
+        runOnUiThread(()->{
+            if(g!=gatt||(probeStage!=4&&probeStage!=5)||!id.equals(shortUuid(0x33f2))||
+                    value.length<2||(value[0]&255)!=0xa1)return;
+            StringBuilder hex=new StringBuilder(),ascii=new StringBuilder();
+            for(int i=0;i<value.length;i++){
+                int n=value[i]&255;hex.append(String.format(Locale.US,"%02X ",n));
+                if(i>0&&n>=32&&n<=126)ascii.append((char)n);
+            }
+            probeLog("RX 33F2: "+hex.toString().trim());
+            probeLog("Firmware text: "+ascii);
+            probeStage=6;handler.removeCallbacks(probeTimeout);
+            setStatus("Firmware query replied. Compare firmware text with watch version.");
+        });
+    }
+    private void closeGatt(){handler.removeCallbacks(gattTimeout);handler.removeCallbacks(probeTimeout);gattReady=false;probeStage=0;probeTx=null;BluetoothGatt old=gatt;gatt=null;if(old!=null){try{old.disconnect();}catch(Exception ignored){}try{old.close();}catch(Exception ignored){}}}
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==BT_PERMS){if(permitted())startScan();else setStatus("Bluetooth permission is required to scan.");}}
     @Override protected void onDestroy(){stopScan("");closeGatt();handler.removeCallbacksAndMessages(null);super.onDestroy();}
 }
