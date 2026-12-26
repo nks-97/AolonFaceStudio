@@ -73,6 +73,9 @@ public class MainActivity extends Activity {
     private ScrollView pageScroll, watchScroll, toolScroll;
     private LinearLayout pageHeader, canvasPage, detailPage;
     private TextView detailTitle;
+    private Dialog toolDialog;
+    private final int[] navIcons={R.drawable.ic_studio_gallery,R.drawable.ic_studio_designer,R.drawable.ic_studio_watch,R.drawable.ic_studio_settings};
+    private final int[] toolIcons={R.drawable.ic_studio_background,R.drawable.ic_studio_clock,R.drawable.ic_studio_layers,R.drawable.ic_studio_styles};
     // The canvas never participates in either scrolling container.
     private int quickTarget=0;
     private boolean syncingQuick=false;
@@ -216,7 +219,7 @@ public class MainActivity extends Activity {
         LinearLayout actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER_VERTICAL);
         footer.addView(actions);
         quickButton=button("Upload to watch",this::requestQuickUpload);
-        quickButton.setTextColor(0xff10241e);quickButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(MINT));
+        quickButton.setTextColor(0xff10241e);buttonTone(quickButton,MINT);setIcon(quickButton,R.drawable.ic_studio_upload,0xff10241e,false);
         actions.addView(quickButton,new LinearLayout.LayoutParams(0,dp(48),1));
         cancelButton=button("Cancel",this::requestDisconnect);
         actions.addView(cancelButton,new LinearLayout.LayoutParams(dp(92),dp(48)));
@@ -227,7 +230,7 @@ public class MainActivity extends Activity {
         String[] titles={"Gallery","Designer","Device","Settings"};
         for(int i=0;i<titles.length;i++){
             final int index=i;
-            navButtons[i]=compactButton(titles[i],()->showPage(index));
+            navButtons[i]=iconButton(titles[i],navIcons[i],()->showPage(index));
             nav.addView(navButtons[i],new LinearLayout.LayoutParams(0,dp(48),1));
         }
         deviceRows=new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,names){
@@ -257,13 +260,15 @@ public class MainActivity extends Activity {
         b.setPadding(dp(2),0,dp(2),0);b.setTextSize(12);b.setSingleLine(true);return b;
     }
     private void showPage(int index){
+        if(toolDialog!=null)toolDialog.dismiss();
         pageIndex=index;
         String[] titles={"My designs","Designer","My watch","Settings"};
         for(int i=0;i<pages.length;i++){
             pages[i].setVisibility(i==index?View.VISIBLE:View.GONE);
             if(navButtons[i]!=null){
                 navButtons[i].setTextColor(i==index?MINT:MUTED);
-                navButtons[i].setBackgroundTintList(android.content.res.ColorStateList.valueOf(i==index?0xff203831:BG));
+                buttonTone(navButtons[i],i==index?0xff203831:BG);
+                setIcon(navButtons[i],navIcons[i],i==index?MINT:MUTED,true);
                 navButtons[i].setSelected(i==index);
             }
         }
@@ -276,26 +281,61 @@ public class MainActivity extends Activity {
         pageScroll.scrollTo(0,0);
     }
     private void showTool(int index){
+        if(pageIndex!=1||isFinishing()||isDestroyed())return;
         toolIndex=index;
-        canvasPage.setVisibility(View.GONE);detailPage.setVisibility(View.VISIBLE);
         detailTitle.setText(new String[]{"Background","Clock","Layers","Styles"}[index]);
-        toolScroll.scrollTo(0,0);
         for(int i=0;i<tools.length;i++){
             tools[i].setVisibility(i==index?View.VISIBLE:View.GONE);
             toolButtons[i].setTextColor(i==index?MINT:MUTED);
-            toolButtons[i].setBackgroundTintList(android.content.res.ColorStateList.valueOf(i==index?0xff203831:PANEL));
+            buttonTone(toolButtons[i],i==index?0xff203831:PANEL);
+            setIcon(toolButtons[i],toolIcons[i],i==index?MINT:MUTED,true);
             toolButtons[i].setSelected(i==index);
         }
+        toolScroll.scrollTo(0,0);
+        if(toolDialog!=null&&toolDialog.isShowing())return;
+        Dialog sheet=new Dialog(this);
+        sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        // Reuse the same controls (and their listeners) across all tool visits.
+        if(detailPage.getParent() instanceof android.view.ViewGroup)
+            ((android.view.ViewGroup)detailPage.getParent()).removeView(detailPage);
+        sheet.setContentView(detailPage,new android.view.ViewGroup.LayoutParams(-1,-1));
+        sheet.setCanceledOnTouchOutside(true);
+        toolDialog=sheet;
+        sheet.setOnDismissListener(d->{
+            if(toolDialog==sheet){toolDialog=null;resetToolButtons();syncQuickControls();face.invalidate();}
+        });
+        sheet.show();
+        Window w=sheet.getWindow();
+        if(w!=null){
+            w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+            w.setGravity(Gravity.BOTTOM);
+            w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            w.setDimAmount(0.08f);
+            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            android.graphics.Rect frame=new android.graphics.Rect();
+            getWindow().getDecorView().getWindowVisibleDisplayFrame(frame);
+            int[] xy=new int[2];face.getLocationOnScreen(xy);
+            int below=frame.bottom-(xy[1]+face.getHeight());
+            int available=frame.height()>0?frame.height():getResources().getDisplayMetrics().heightPixels;
+            // Prefer the space below the canvas; shorter displays can overlap it.
+            int height=Math.max(1,Math.min(available*55/100,Math.max(dp(240),below)));
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT,height);
+        }
     }
-
+    private void resetToolButtons(){
+        for(int i=0;i<toolButtons.length;i++){
+            Button b=toolButtons[i];if(b==null)continue;
+            b.setSelected(false);b.setTextColor(WHITE);buttonTone(b,PANEL);setIcon(b,toolIcons[i],MINT,true);
+        }
+    }
     private void showCanvas(){
         if(canvasPage==null||detailPage==null)return;
-        detailPage.setVisibility(View.GONE);canvasPage.setVisibility(View.VISIBLE);
-        for(Button b:toolButtons)if(b!=null){b.setSelected(false);b.setTextColor(WHITE);b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(PANEL));}
-        syncQuickControls();face.invalidate();
+        if(toolDialog!=null)toolDialog.dismiss();
+        canvasPage.setVisibility(View.VISIBLE);
+        resetToolButtons();syncQuickControls();face.invalidate();
     }
     @Override public void onBackPressed(){
-        if(pageIndex==1&&detailPage.getVisibility()==View.VISIBLE){showCanvas();return;}
+        if(toolDialog!=null&&toolDialog.isShowing()){showCanvas();return;}
         if(pageIndex!=1){showPage(1);return;}
         super.onBackPressed();
     }
@@ -376,9 +416,9 @@ public class MainActivity extends Activity {
         targetButton=compactButton("Select layer",this::pickQuickTarget);
         targetButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
         selection.addView(targetButton,new LinearLayout.LayoutParams(0,dp(44),1));
-        visibilityButton=compactButton("Hide",this::quickToggle);
+        visibilityButton=iconButton("Hide",R.drawable.ic_studio_eye,this::quickToggle);
         selection.addView(visibilityButton,new LinearLayout.LayoutParams(dp(52),dp(44)));
-        selection.addView(compactButton("More",this::quickProperties),new LinearLayout.LayoutParams(dp(56),dp(44)));
+        selection.addView(iconButton("More",R.drawable.ic_studio_more,this::quickProperties),new LinearLayout.LayoutParams(dp(56),dp(44)));
         for(int i=0;i<3;i++){
             final int axis=i;LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
             quickRows[i]=row;inspector.addView(row,new LinearLayout.LayoutParams(-1,dp(44)));
@@ -425,7 +465,8 @@ public class MainActivity extends Activity {
             boolean enabled=!targetLocked(n)&&!quickPending&&!transferBusy();
             targetButton.setText(targetName(n)+(targetLocked(n)?" • locked":!targetVisible(n)?" • hidden":"")+"  ▾");
             visibilityButton.setVisibility(n==9?View.GONE:View.VISIBLE);
-            visibilityButton.setText(targetVisible(n)?"Hide":"Show");visibilityButton.setEnabled(enabled);
+            visibilityButton.setText(targetVisible(n)?"Hide":"Show");visibilityButton.setContentDescription(targetVisible(n)?"Hide selected layer":"Show selected layer");
+            setIcon(visibilityButton,targetVisible(n)?R.drawable.ic_studio_eye:R.drawable.ic_studio_eye_off,WHITE,true);visibilityButton.setEnabled(enabled);
             if(n<5){
                 ElementLayout.Element e=elements[n];
                 int w=ElementLayout.halfWidth(n,e),h=ElementLayout.halfHeight(n,e);
@@ -752,10 +793,10 @@ public class MainActivity extends Activity {
         designTitle=text(designName,16,WHITE);designTitle.setSingleLine(true);designTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         designTitle.setPadding(0,0,0,0);nameBox.addView(designTitle);
         modeInfo=text("466 × 466 • Digital",11,MUTED);modeInfo.setPadding(0,0,0,0);modeInfo.setSingleLine(true);nameBox.addView(modeInfo);
-        undoButton=compactButton("Undo",()->restoreHistory(false));redoButton=compactButton("Redo",()->restoreHistory(true));
+        undoButton=iconButton("Undo",R.drawable.ic_studio_undo,()->restoreHistory(false));redoButton=iconButton("Redo",R.drawable.ic_studio_redo,()->restoreHistory(true));
         nameRow.addView(undoButton,new LinearLayout.LayoutParams(dp(48),dp(44)));
         nameRow.addView(redoButton,new LinearLayout.LayoutParams(dp(48),dp(44)));
-        nameRow.addView(compactButton("Save",this::saveDesign),new LinearLayout.LayoutParams(dp(48),dp(44)));
+        nameRow.addView(iconButton("Save",R.drawable.ic_studio_save,this::saveDesign),new LinearLayout.LayoutParams(dp(48),dp(44)));
         canvasPage.addView(nameRow);
 
         face=new FaceView();face.setBackground(rounded(0xff090c10,16));
@@ -765,20 +806,22 @@ public class MainActivity extends Activity {
         LinearLayout tabs=new LinearLayout(this);canvasPage.addView(tabs);
         String[] titles={"Background","Clock","Layers","Styles"};
         for(int i=0;i<titles.length;i++){
-            final int n=i;toolButtons[i]=compactButton(titles[i],()->showTool(n));
+            final int n=i;toolButtons[i]=iconButton(titles[i],toolIcons[i],()->showTool(n));
             tabs.addView(toolButtons[i],new LinearLayout.LayoutParams(0,dp(44),1));
         }
 
-        detailPage=column();root.addView(detailPage,new LinearLayout.LayoutParams(-1,0,1));
+        detailPage=column();detailPage.setBackground(rounded(PANEL,20));
+        detailPage.setPadding(dp(10),dp(6),dp(10),dp(6));
+        View handle=new View(this);handle.setBackground(rounded(0xff65737e,3));
+        LinearLayout.LayoutParams grip=new LinearLayout.LayoutParams(dp(32),dp(4));grip.gravity=Gravity.CENTER_HORIZONTAL;grip.bottomMargin=dp(4);detailPage.addView(handle,grip);
         LinearLayout detailHeader=new LinearLayout(this);detailHeader.setGravity(Gravity.CENTER_VERTICAL);
         detailTitle=text("Tools",19,WHITE);detailHeader.addView(detailTitle,new LinearLayout.LayoutParams(0,-2,1));
-        detailHeader.addView(compactButton("Done",this::showCanvas),new LinearLayout.LayoutParams(dp(80),dp(48)));
+        detailHeader.addView(iconButton("Done",R.drawable.ic_studio_close,this::showCanvas),new LinearLayout.LayoutParams(dp(60),dp(44)));
         detailPage.addView(detailHeader);
         toolScroll=new ScrollView(this);toolScroll.setFillViewport(true);
         detailPage.addView(toolScroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout toolHost=column();toolScroll.addView(toolHost,new ScrollView.LayoutParams(-1,-2));
         for(int i=0;i<tools.length;i++){tools[i]=panel(toolHost);tools[i].setVisibility(View.GONE);}
-        detailPage.setVisibility(View.GONE);
 
         LinearLayout bg=tools[0];bg.addView(text("Background",19,WHITE));
         bg.addView(button("Choose a photo",()->{
@@ -802,7 +845,7 @@ public class MainActivity extends Activity {
                 final int n=i;Button b=compactButton(colorNames[i],()->{
                     if(!canEdit()||locked(BG_LOCK))return;solidColor=colors[n];background=null;resetCrop();face.invalidate();invalidateGeneratedDesign();
                 });
-                b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(colors[i]));
+                buttonTone(b,colors[i]);
                 b.setTextColor(i==5?0xff111917:WHITE);row.addView(b,new LinearLayout.LayoutParams(0,dp(48),1));
             }
         }
@@ -914,7 +957,32 @@ public class MainActivity extends Activity {
     }
     private int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+0.5f);}
     private TextView text(String s,int size,int color){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);t.setPadding(0,dp(5),0,dp(5));return t;}
-    private Button button(String s,Runnable r){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(WHITE);b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(PANEL));b.setOnClickListener(v->r.run());return b;}
+    private void buttonTone(Button b,int color){
+        // Explicit rounded ripple drawable, rather than tinting the platform's rectangular button.
+        android.graphics.drawable.StateListDrawable fill=new android.graphics.drawable.StateListDrawable();
+        int disabled=0xff000000|(((color&0x00fefefe)>>>1)+((BG&0x00fefefe)>>>1));
+        fill.addState(new int[]{-android.R.attr.state_enabled},rounded(disabled,10));
+        fill.addState(new int[0],rounded(color,10));
+        android.graphics.drawable.RippleDrawable ripple=new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x338ee6c7),fill,rounded(0xffffffff,10));
+        b.setBackgroundTintList(null);
+        b.setBackground(new android.graphics.drawable.InsetDrawable(ripple,dp(3),dp(3),dp(3),dp(3)));
+        b.setStateListAnimator(null);
+    }
+    private void setIcon(Button b,int res,int color,boolean stacked){
+        android.graphics.drawable.Drawable d=getDrawable(res).mutate();
+        d.setTint(color);int edge=dp(stacked?17:20);d.setBounds(0,0,edge,edge);
+        if(stacked){b.setCompoundDrawables(null,d,null,null);b.setCompoundDrawablePadding(dp(1));}
+        else {b.setCompoundDrawables(d,null,null,null);b.setCompoundDrawablePadding(dp(8));}
+    }
+    private Button iconButton(String label,int res,Runnable action){
+        Button b=compactButton(label,action);b.setTextSize(10);b.setGravity(Gravity.CENTER);
+        b.setContentDescription(label);setIcon(b,res,MINT,true);return b;
+    }
+    private Button button(String s,Runnable r){
+        Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(WHITE);
+        buttonTone(b,PANEL);b.setPadding(dp(12),dp(5),dp(12),dp(5));b.setOnClickListener(v->r.run());return b;
+    }
     private void setStatus(String s){status.setText(s);}
     private void openCompanion(){if(transferBusy()||quickPending){setStatus("Upload active. Do not open Aolon until it finishes.");return;}Intent i=getPackageManager().getLaunchIntentForPackage("com.yc.aolon");if(i==null)i=new Intent(Intent.ACTION_VIEW,Uri.parse("https://play.google.com/store/apps/details?id=com.yc.aolon"));try{startActivity(i);}catch(ActivityNotFoundException e){Toast.makeText(this,"Open Aolon manually.",Toast.LENGTH_LONG).show();}}
     private void paintBackground(Canvas c){Paint p=new Paint(3); if(solidColor!=null){c.drawColor(solidColor);return;} if(background!=null){c.drawColor(Color.BLACK);float[] r=LayerGeometry.photo(background.getWidth(),background.getHeight(),zoom,panX,panY);c.drawBitmap(background,null,new RectF(r[0],r[1],r[2],r[3]),p);return;}
@@ -1962,5 +2030,5 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(gattTimeout);handler.removeCallbacks(probeTimeout);gattReady=false;probeStage=0;probeTx=null;
         dialCompatible=false;dialQueryWritten=false;dialCapacity=0;negotiatedMtu=23;refreshInstall();BluetoothGatt old=gatt;gatt=null;if(old!=null){try{old.disconnect();}catch(Exception ignored){}try{old.close();}catch(Exception ignored){}}}
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==BT_PERMS){if(permitted()){if(quickPending)quickConnectOrScan();else startScan();}else if(quickPending)cancelQuick("Bluetooth permission is required.");else setStatus("Bluetooth permission is required to scan.");}}
-    @Override protected void onDestroy(){stopScan("");closeGatt();handler.removeCallbacksAndMessages(null);super.onDestroy();}
+    @Override protected void onDestroy(){if(toolDialog!=null)toolDialog.dismiss();stopScan("");closeGatt();handler.removeCallbacksAndMessages(null);super.onDestroy();}
 }
