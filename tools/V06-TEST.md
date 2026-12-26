@@ -34,3 +34,15 @@ java -cp custom-test-out com.example.aolonfaces.CustomDialSelfTest path/to/22308
 Tests check actual original row framing, generated pixel values, offsets, CRC,
 retained resources, rejection of corrupted files and simulated transmission.
 No Android build or physical watch test is performed by this self-test.
+
+## v0.6.2 adaptive encoding
+
+The v0.6.1 hardware test displayed the selected logo but with horizontal
+pixelation. This update replaces fixed 8-pixel sampling with exact RGB565 runs,
+then merges the lowest-cost adjacent runs only if a row would exceed 244 bytes.
+Short rows are split without changing pixels to bound signed row offsets.
+The token format, alpha mask, byte order, original dynamic assets and transfer
+engine are unchanged. Solid-color logos can retain one-pixel detail. Complex
+photographs may still be approximated. File size varies by image.
+The cause of the reported color difference has not been isolated; this is not
+a calibrated color correction. Real watch rendering needs testing again.

@@ -8,10 +8,11 @@ import java.util.zip.CRC32;
 /** Template-preserving WF 0A04 / PA 0001 background replacement.
  * Only a hash-verified 22308001 original is accepted. No arbitrary BIN import.
  * Use alpha + RGB565 repeated-color tokens, observed in the vendor sample.
- * Limit row size using 8-pixel horizontal sampling; rendering is experimental.
+ * Preserve exact RGB565 runs where possible; merge only low-contrast adjacent runs
+ * to keep the hardware-tested row budget. Rendering is experimental.
  */
 final class CustomDial {
-    static final int SIDE=466, PA_HEADER=16+2*(SIDE+1), SPAN=8, MAX_ROW=244;
+    static final int SIDE=466, PA_HEADER=16+2*(SIDE+1), MAX_ROW=244;
     private static final int TABLE=76, ENTRY=20, LIMIT=1572864;
     private static int u16(byte[] a,int p){return (a[p]&255)|((a[p+1]&255)<<8);}
     private static int i32(byte[] a,int p){return u16(a,p)|(u16(a,p+2)<<16);}
@@ -52,22 +53,66 @@ final class CustomDial {
         int dx=2*x+1-SIDE,dy=2*y+1-SIDE;
         return dx*dx+dy*dy<=SIDE*SIDE;
     }
+    // Each token encodes a contiguous span of at most 63 pixels.
+    private static final class Run {
+        final boolean visible;
+        int n, r, g, b;
+        Run(boolean visible,int n,int c){
+            this.visible=visible;this.n=n;
+            r=((c>>>11)&31)*n;g=((c>>>5)&63)*n;b=(c&31)*n;
+        }
+        int rgb(){return ((r+n/2)/n)<<11|((g+n/2)/n)<<5|(b+n/2)/n;}
+        boolean canMerge(Run next){return visible==next.visible&&n+next.n<=63;}
+        double mergeCost(Run next){
+            double dr=2.0*(r/(double)n-next.r/(double)next.n);
+            double dg=g/(double)n-next.g/(double)next.n;
+            double db=2.0*(b/(double)n-next.b/(double)next.n);
+            return (dr*dr+dg*dg+db*db)*n*next.n/(n+next.n);
+        }
+        void merge(Run next){n+=next.n;r+=next.r;g+=next.g;b+=next.b;}
+    }
     private static byte[] encodeBackground(byte[] original,int start,int[] pixels)throws IOException{
         ByteArrayOutputStream rows=new ByteArrayOutputStream(SIDE*MAX_ROW);
         int[] offsets=new int[SIDE+1];
         for(int y=0;y<SIDE;y++){
             offsets[y]=rows.size();
-            int x=0;
-            while(x<SIDE){
+            java.util.ArrayList<Run> runs=new java.util.ArrayList<>();
+            // Start from exact pixel colors, not fixed-width samples.
+            for(int x=0;x<SIDE;){
                 boolean visible=inside(x,y);
-                int n=1,cap=visible?SPAN:63;
-                while(n<cap&&x+n<SIDE&&inside(x+n,y)==visible)n++;
-                int c=visible?color(pixels[y*SIDE+x+n/2]):0;
-                rows.write(0x80|n);
-                rows.write(visible?255:0);
-                rows.write(c&255);
-                rows.write((c>>>8)&255);
-                x+=n;
+                int c=visible?color(pixels[y*SIDE+x]):0;
+                int n=1;
+                while(n<63&&x+n<SIDE&&inside(x+n,y)==visible
+                        &&(!visible||color(pixels[y*SIDE+x+n])==c))n++;
+                runs.add(new Run(visible,n,c));x+=n;
+            }
+            // Prefer merging similar neighboring colors. Preserve sharp edges
+            // whenever the row budget permits, and never merge across the mask.
+            while(runs.size()>MAX_ROW/4){
+                int best=-1;double cost=Double.POSITIVE_INFINITY;
+                for(int j=0;j+1<runs.size();j++){
+                    Run a=runs.get(j),b=runs.get(j+1);
+                    if(!a.canMerge(b))continue;
+                    double d=a.mergeCost(b);
+                    if(d<cost){cost=d;best=j;}
+                }
+                require(best>=0,"Cannot fit image row");
+                runs.get(best).merge(runs.remove(best+1));
+            }
+            // Pad short rows to at least 26 tokens by splitting identical runs.
+            // The 104..244 byte range bounds signed row corrections, with no
+            // color or alpha changes. Do not alter the observed token format.
+            for(int j=0;runs.size()<26;){
+                Run a=runs.get(j);
+                if(a.n<=1){j++;continue;}
+                int c=a.rgb(),n=a.n/2;
+                runs.set(j,new Run(a.visible,n,c));
+                runs.add(j+1,new Run(a.visible,a.n-n,c));
+            }
+            for(Run a:runs){
+                int c=a.rgb();
+                rows.write(0x80|a.n);rows.write(a.visible?255:0);
+                rows.write(c&255);rows.write((c>>>8)&255);
             }
             require(rows.size()-offsets[y]<=MAX_ROW,"Encoded row too large");
         }
@@ -139,7 +184,7 @@ final class CustomDial {
                 int c=u16(a,p);p+=2;
                 require(op>=128&&op<192&&k>0&&x+k<=SIDE,"Invalid repeat token");
                 require(alpha==0||alpha==255,"Unexpected alpha");
-                require(alpha==0?c==0:k<=SPAN,"Unexpected color or span");
+                require(alpha!=0||c==0,"Transparent color must be zero");
                 for(int i=0;i<k;i++)require(inside(x+i,y)==(alpha==255),"Circle mask mismatch");
                 x+=k;
             }
