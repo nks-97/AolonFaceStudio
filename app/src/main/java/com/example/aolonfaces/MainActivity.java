@@ -23,6 +23,12 @@ public class MainActivity extends Activity {
     private final StringBuilder report=new StringBuilder();
     private BluetoothAdapter adapter; private BluetoothLeScanner scanner; private BluetoothGatt gatt;
     private boolean gattReady=false;
+    // Quick upload is opt-in, per tap. No BLE writes on launch or in background.
+    private boolean quickPending=false, quickResetting=false, firmwareReply=false, firmwareMatches=false;
+    private Button quickButton;
+    private LinearLayout watchRows;
+    private TextView setupInfo;
+    private final Runnable quickTimeout=()->{if(quickPending)cancelQuick("Setup timed out. Tap Upload to watch to try again.");};
     private int probeStage=0;
     private BluetoothGattCharacteristic probeTx;
     // v0.5 experimental, restricted to this tested GTR 3 and original dial files.
@@ -61,55 +67,73 @@ public class MainActivity extends Activity {
     private boolean scanning=false; private FaceView face; private Bitmap background; private TextView status, reportView;
     private ArrayAdapter<String> deviceRows; private int preset=0; private boolean sample=true;
     private static final int PHOTO=10, SAVE=11, BT_PERMS=12, BT_ON=13, BIN=14, SELECT_DIAL=15, SAVE_CUSTOM=16, PICK_FONT=17;
-    private final Runnable scanTimeout=()->stopScan("Scan finished. Select your watch below.");
+    private final Runnable scanTimeout=()->stopScan(quickPending?"Select your GTR 3 below, or cancel and retry.":"Scan finished. Select your watch below.");
     private final Runnable gattTimeout=()->{ closeGatt(); setStatus("Connection timed out. Try closing the companion app first."); };
     @Override public void onCreate(Bundle saved){super.onCreate(saved); getWindow().setStatusBarColor(BG); getWindow().setNavigationBarColor(BG);
         ScrollView scroll=new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(BG);
         scroll.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(0,i.getSystemWindowInsetTop(),0,i.getSystemWindowInsetBottom());return i;});
         LinearLayout root=new LinearLayout(this); root.setOrientation(1); root.setPadding(dp(20),dp(18),dp(20),dp(28)); scroll.addView(root); setContentView(scroll);
-        root.addView(text("AOLON / GTR 3",13,MINT)); root.addView(text("Face Studio",34,WHITE)); root.addView(text("466 × 466 background editor · Bluetooth explorer",15,MUTED));
+        root.addView(text("AOLON / GTR 3",13,MINT)); root.addView(text("Face Studio",34,WHITE)); root.addView(text("Design your face. Upload directly to your GTR 3.",15,MUTED));
         face=new FaceView(); LinearLayout.LayoutParams fp=new LinearLayout.LayoutParams(-1,dp(275)); fp.topMargin=dp(12); root.addView(face,fp);
         root.addView(text("Tap an element to select it, then drag. Live elements are not baked into the background.",13,MUTED));
         LinearLayout palette=new LinearLayout(this); palette.setOrientation(0); root.addView(palette);
         for(String title:new String[]{"Midnight","Ocean","Ember"}){ final int index=palette.getChildCount(); Button b=button(title,()->{if(transferBusy())return;preset=index;background=null;face.invalidate();invalidateGeneratedDesign();}); palette.addView(b,new LinearLayout.LayoutParams(0,-2,1)); }
         root.addView(button("Choose a photo",()->{if(transferBusy())return;Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT); i.setType("image/*"); i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,PHOTO);}));
         CheckBox check=new CheckBox(this); check.setText("Show live-element preview"); check.setTextColor(WHITE); check.setChecked(true); check.setOnCheckedChangeListener((v,b)->{sample=b;face.invalidate();}); root.addView(check);
-        addElementControls(root);
-        addFontControls(root);
-        root.addView(button("Save 466 × 466 PNG",()->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("image/png");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"aolon-face.png");startActivityForResult(i,SAVE);}));
-        root.addView(button("Open official Aolon app",this::openCompanion));
-        root.addView(text("The PNG is a background, not a watch-face binary. Import it manually if your companion app offers photo dials. Use the original verified template to generate a custom dial below.",14,MUTED));
-        root.addView(text("Watch face file inspector",25,WHITE));
-        root.addView(text("Checks the 24-byte header, payload length, 466 × 466 dimensions and CRC32. A passing file is not proof that installation is safe.",14,MUTED));
-        root.addView(button("Inspect .bin watch face",()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,BIN);}));
-        root.addView(text("Bluetooth explorer",25,WHITE)); root.addView(text("Discover services and run the firmware/dial queries before installing. Experimental watch face transfer only; never firmware.",14,MUTED));
-        root.addView(button("Scan nearby BLE devices",this::startScan)); root.addView(button("Stop scan / disconnect",this::requestDisconnect));
-        status=text("Not connected.",14,MINT); root.addView(status);
-        root.addView(button("Test GTR 3 protocol",this::startProbe));
-        root.addView(button("Query watch face capabilities",this::queryDial));
-        root.addView(text("Watch face installer (v0.9)",25,WHITE));
-        root.addView(text("Only the two original GTR 3 samples are accepted. Installing may erase the current downloadable dial; use the official Aolon app to restore it if needed.",14,MUTED));
-        root.addView(button("Select original .bin watch face",this::pickDial));
-        root.addView(text("Custom background: select original 22308001.bin, choose a photo or preset above, then generate. Drag and edit hour, minute, date, weekday and steps above. The original thumbnail remains unchanged. Generate again after every design change.",14,MUTED));
-        root.addView(button("Generate custom watch face",this::generateCustomDial));
-        root.addView(button("Export generated .bin",this::exportCustomDial));
-        selectedDialView=text("No file selected.",14,MUTED);root.addView(selectedDialView);
-        installDialButton=button("Install Watch Face (experimental)",this::confirmDialInstall);
-        root.addView(installDialButton);installDialButton.setEnabled(false);
+        setupInfo=text("",13,MUTED);root.addView(setupInfo);
+        quickButton=button("Upload to watch",this::requestQuickUpload);
+        quickButton.setTextColor(BG);
+        quickButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(MINT));
+        root.addView(quickButton);
+        root.addView(button("Cancel / disconnect",this::requestDisconnect));
+        status=text("Ready to design.",14,MINT);root.addView(status);
         transferProgress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         transferProgress.setMax(100);root.addView(transferProgress,new LinearLayout.LayoutParams(-1,dp(12)));
-        transferView=text("Run both protocol queries and select a file.",14,MUTED);root.addView(transferView);
-        LinearLayout list=new LinearLayout(this); list.setOrientation(1); root.addView(list);
-        deviceRows=new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,names){@Override public void notifyDataSetChanged(){super.notifyDataSetChanged();list.removeAllViews();for(int i=0;i<names.size();i++){final int n=i;list.addView(button(names.get(i),()->connect(n)));}}};
-        reportView=text("No service report yet.",12,MUTED); reportView.setTextIsSelectable(true);root.addView(reportView);
-        root.addView(button("Copy service report",()->{if(report.length()==0){setStatus("No report to copy.");return;} ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("BLE service report",report.toString()));setStatus("Service report copied.");}));
-        BluetoothManager manager=(BluetoothManager)getSystemService(BLUETOOTH_SERVICE); adapter=manager==null?null:manager.getAdapter();
+        transferView=text("First use: select your template and watch. Later uploads need only one tap.",14,MUTED);
+        root.addView(transferView);
+        watchRows=new LinearLayout(this);watchRows.setOrientation(1);root.addView(watchRows);
+        watchRows.setVisibility(View.GONE);
+        addElementControls(root);
+        LinearLayout stylePanel=new LinearLayout(this);stylePanel.setOrientation(1);stylePanel.setVisibility(View.GONE);
+        root.addView(button("Fonts and clock styles",()->stylePanel.setVisibility(stylePanel.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE)));
+        root.addView(stylePanel);addFontControls(stylePanel);
+        LinearLayout advanced=new LinearLayout(this);advanced.setOrientation(1);advanced.setVisibility(View.GONE);
+        Button advancedToggle=button("Advanced / setup",()->advanced.setVisibility(advanced.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
+        root.addView(advancedToggle);root.addView(advanced);
+        advanced.addView(button("Save 466 × 466 PNG",()->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("image/png");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"aolon-face.png");startActivityForResult(i,SAVE);}));
+        advanced.addView(button("Open official Aolon app",this::openCompanion));
+        advanced.addView(text("The PNG is a background, not a watch-face binary. Import it manually if your companion app offers photo dials. Use the original verified template to generate a custom dial below.",14,MUTED));
+        advanced.addView(text("Watch face file inspector",25,WHITE));
+        advanced.addView(text("Checks the 24-byte header, payload length, 466 × 466 dimensions and CRC32. A passing file is not proof that installation is safe.",14,MUTED));
+        advanced.addView(button("Inspect .bin watch face",()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,BIN);}));
+        advanced.addView(text("Bluetooth explorer",25,WHITE)); advanced.addView(text("Discover services and run the firmware/dial queries before installing. Experimental watch face transfer only; never firmware.",14,MUTED));
+        advanced.addView(button("Scan nearby BLE devices",()->{if(!quickPending)startScan();})); advanced.addView(button("Stop scan / disconnect",this::requestDisconnect));
+        advanced.addView(button("Test GTR 3 protocol",()->{if(!quickPending)startProbe();}));
+        advanced.addView(button("Query watch face capabilities",()->{if(!quickPending)queryDial();}));
+        advanced.addView(text("Manual watch face installer",25,WHITE));
+        advanced.addView(text("Only the two original GTR 3 samples are accepted. Installing may erase the current downloadable dial; use the official Aolon app to restore it if needed.",14,MUTED));
+        advanced.addView(button("Select original .bin watch face",()->{if(!quickPending)pickDial();}));
+        advanced.addView(text("Custom background: select original 22308001.bin, choose a photo or preset above, then generate. Drag and edit hour, minute, date, weekday and steps above. The original thumbnail remains unchanged. Generate again after every design change.",14,MUTED));
+        advanced.addView(button("Generate custom watch face",()->{if(!quickPending)generateCustomDial();}));
+        advanced.addView(button("Export generated .bin",this::exportCustomDial));
+        selectedDialView=text("No file selected.",14,MUTED);advanced.addView(selectedDialView);
+        installDialButton=button("Install Watch Face (experimental)",this::confirmDialInstall);
+        advanced.addView(installDialButton);installDialButton.setEnabled(false);
+        deviceRows=new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,names){@Override public void notifyDataSetChanged(){super.notifyDataSetChanged();watchRows.removeAllViews();watchRows.setVisibility(names.isEmpty()?View.GONE:View.VISIBLE);for(int i=0;i<names.size();i++){final int n=i;watchRows.addView(button(names.get(i),()->connect(n)));}}};
+        advanced.addView(button("Forget saved watch",()->{
+            if(transferBusy()||quickPending)return;
+            prefs().edit().remove("verifiedWatch").apply();updateSetupInfo();
+            setStatus("Saved watch cleared. Next upload will ask you to select a watch.");
+        }));
+        reportView=text("No service report yet.",12,MUTED); reportView.setTextIsSelectable(true);advanced.addView(reportView);
+        advanced.addView(button("Copy service report",()->{if(report.length()==0){setStatus("No report to copy.");return;} ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("BLE service report",report.toString()));setStatus("Service report copied.");}));
+        BluetoothManager manager=(BluetoothManager)getSystemService(BLUETOOTH_SERVICE); adapter=manager==null?null:manager.getAdapter();restoreTemplate();updateSetupInfo();
     }
     private int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+0.5f);}
     private TextView text(String s,int size,int color){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);t.setPadding(0,dp(5),0,dp(5));return t;}
     private Button button(String s,Runnable r){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(WHITE);b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(PANEL));b.setOnClickListener(v->r.run());return b;}
     private void setStatus(String s){status.setText(s);}
-    private void openCompanion(){if(transferBusy()){setStatus("Transfer active. Do not open Aolon until it finishes.");return;}Intent i=getPackageManager().getLaunchIntentForPackage("com.yc.aolon");if(i==null)i=new Intent(Intent.ACTION_VIEW,Uri.parse("https://play.google.com/store/apps/details?id=com.yc.aolon"));try{startActivity(i);}catch(ActivityNotFoundException e){Toast.makeText(this,"Open Aolon manually.",Toast.LENGTH_LONG).show();}}
+    private void openCompanion(){if(transferBusy()||quickPending){setStatus("Upload active. Do not open Aolon until it finishes.");return;}Intent i=getPackageManager().getLaunchIntentForPackage("com.yc.aolon");if(i==null)i=new Intent(Intent.ACTION_VIEW,Uri.parse("https://play.google.com/store/apps/details?id=com.yc.aolon"));try{startActivity(i);}catch(ActivityNotFoundException e){Toast.makeText(this,"Open Aolon manually.",Toast.LENGTH_LONG).show();}}
     private void paintBackground(Canvas c){Paint p=new Paint(3); if(background!=null){float scale=Math.max(466f/background.getWidth(),466f/background.getHeight());float w=background.getWidth()*scale,h=background.getHeight()*scale;c.drawBitmap(background,null,new RectF((466-w)/2,(466-h)/2,(466+w)/2,(466+h)/2),p);return;}
         int[][] colors={{0xff090d14,0xff273445},{0xff061b2c,0xff087c88},{0xff200b1d,0xffa43b32}};p.setShader(new RadialGradient(233,165,340,colors[preset][1],colors[preset][0],Shader.TileMode.CLAMP));c.drawRect(0,0,466,466,p);p.setShader(null);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2);p.setColor(0x6679e2ca);for(int i=0;i<60;i++){double a=i*Math.PI/30;float r=i%5==0?192:207;c.drawLine(233+(float)Math.sin(a)*r,233+(float)Math.cos(a)*r,233+(float)Math.sin(a)*218,233+(float)Math.cos(a)*218,p);} }
     private Bitmap render(){Bitmap b=Bitmap.createBitmap(466,466,Bitmap.Config.ARGB_8888);paintBackground(new Canvas(b));return b;}
@@ -207,6 +231,7 @@ public class MainActivity extends Activity {
         FontDial.validate(customBase,generatedBackground,selectedDial,generatedLayout,generatedFontMasks);
     }
     private void invalidateGeneratedDesign(){
+        if(quickPending)cancelQuick("Design changed. Tap Upload to watch again.");
         if(generatedSelected){
             generatedSelected=false;selectedDial=null;selectedDialId=0;
             generatedBackground=null;generatedLayout=null;generatedFontMasks=null;
@@ -378,7 +403,7 @@ public class MainActivity extends Activity {
         }finally{bmp.recycle();}
         return mask;
     }
-    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==BT_ON){if(result==RESULT_OK)startScan();return;}if(result!=RESULT_OK||data==null||data.getData()==null)return;Uri uri=data.getData();try{if(req==SAVE_CUSTOM){if(!generatedSelected||selectedDial==null||customBase==null)throw new IOException("Generate a custom dial first");validateCurrentDesign();try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("Cannot save");out.write(selectedDial);}Toast.makeText(this,"Custom BIN saved",Toast.LENGTH_LONG).show();return;}if(req==PICK_FONT){if(!transferBusy())importClockFont(uri);return;}if(req==SELECT_DIAL){loadDial(uri);return;}if(req==BIN){inspectBin(uri);return;}if(req==PHOTO){if(transferBusy())return;BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}if(o.outWidth<=0||o.outHeight<=0)throw new IOException("Unsupported image");o.inJustDecodeBounds=false;o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1800)o.inSampleSize*=2;try(InputStream in=getContentResolver().openInputStream(uri)){Bitmap b=BitmapFactory.decodeStream(in,null,o);if(b==null)throw new IOException("Unsupported image");background=b;face.invalidate();invalidateGeneratedDesign();}}else if(req==SAVE){try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null||!render().compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Unable to save");}Toast.makeText(this,"Background saved",Toast.LENGTH_LONG).show();}}catch(Exception e){Toast.makeText(this,"Image error: "+e.getMessage(),Toast.LENGTH_LONG).show();}}
+    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==BT_ON){if(result==RESULT_OK){if(quickPending)quickConnectOrScan();else startScan();}else if(quickPending)cancelQuick("Bluetooth was not enabled.");return;}if(result!=RESULT_OK||data==null||data.getData()==null){if(req==SELECT_DIAL&&quickPending)cancelQuick("Template selection cancelled.");return;}Uri uri=data.getData();try{if(req==SAVE_CUSTOM){if(!generatedSelected||selectedDial==null||customBase==null)throw new IOException("Generate a custom dial first");validateCurrentDesign();try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("Cannot save");out.write(selectedDial);}Toast.makeText(this,"Custom BIN saved",Toast.LENGTH_LONG).show();return;}if(req==PICK_FONT){if(!transferBusy())importClockFont(uri);return;}if(req==SELECT_DIAL){loadDial(uri);if(quickPending){if(customBase==null)cancelQuick("Choose the verified original 22308001.bin.");else quickGenerateAndConnect();}return;}if(req==BIN){inspectBin(uri);return;}if(req==PHOTO){if(transferBusy())return;BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}if(o.outWidth<=0||o.outHeight<=0)throw new IOException("Unsupported image");o.inJustDecodeBounds=false;o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1800)o.inSampleSize*=2;try(InputStream in=getContentResolver().openInputStream(uri)){Bitmap b=BitmapFactory.decodeStream(in,null,o);if(b==null)throw new IOException("Unsupported image");background=b;face.invalidate();invalidateGeneratedDesign();}}else if(req==SAVE){try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null||!render().compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Unable to save");}Toast.makeText(this,"Background saved",Toast.LENGTH_LONG).show();}}catch(Exception e){Toast.makeText(this,"Image error: "+e.getMessage(),Toast.LENGTH_LONG).show();}}
     private void inspectBin(Uri uri){
         String result;
         try(InputStream in=getContentResolver().openInputStream(uri)){
@@ -403,11 +428,30 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Watch face inspection").setMessage(result).setPositiveButton("OK",null).show();
     }
     private boolean permitted(){return Build.VERSION.SDK_INT>=31?checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN)==PackageManager.PERMISSION_GRANTED&&checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)==PackageManager.PERMISSION_GRANTED:checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED;}
-    private void startScan(){if(transferBusy()){setStatus("Transfer active. Do not scan until it finishes.");return;}if(adapter==null){setStatus("Bluetooth is unavailable.");return;}if(!permitted()){requestPermissions(Build.VERSION.SDK_INT>=31?new String[]{Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT}:new String[]{Manifest.permission.ACCESS_FINE_LOCATION},BT_PERMS);return;}try{if(!adapter.isEnabled()){startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE),BT_ON);return;}stopScan("");closeGatt();devices.clear();names.clear();deviceRows.notifyDataSetChanged();scanner=adapter.getBluetoothLeScanner();if(scanner==null){setStatus("BLE scanner unavailable.");return;}scanner.startScan(callback);scanning=true;setStatus("Scanning for 12 seconds…");handler.postDelayed(scanTimeout,12000);}catch(Exception e){setStatus("Scan error: "+e.getMessage());}}
-    private final ScanCallback callback=new ScanCallback(){@Override public void onScanResult(int t,ScanResult result){runOnUiThread(()->{if(!scanning)return;BluetoothDevice d=result.getDevice();String key=d.getAddress();if(devices.containsKey(key))return;String name=result.getScanRecord()==null?null:result.getScanRecord().getDeviceName();if(name==null)name=d.getName();devices.put(key,d);names.add((name==null?"Unnamed BLE device":name)+" • "+key);deviceRows.notifyDataSetChanged();});}@Override public void onScanFailed(int error){runOnUiThread(()->stopScan("Scan failed: "+error));}};
+    private void startScan(){if(transferBusy()){setStatus("Transfer active. Do not scan until it finishes.");return;}if(adapter==null){setStatus("Bluetooth is unavailable.");return;}if(!permitted()){requestPermissions(Build.VERSION.SDK_INT>=31?new String[]{Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT}:new String[]{Manifest.permission.ACCESS_FINE_LOCATION},BT_PERMS);return;}try{if(!adapter.isEnabled()){startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE),BT_ON);return;}stopScan("");resetGattForQuick();devices.clear();names.clear();deviceRows.notifyDataSetChanged();scanner=adapter.getBluetoothLeScanner();if(scanner==null){if(quickPending)cancelQuick("BLE scanner unavailable.");else setStatus("BLE scanner unavailable.");return;}scanner.startScan(callback);scanning=true;setStatus("Scanning for 12 seconds…");handler.postDelayed(scanTimeout,12000);}catch(Exception e){if(quickPending)cancelQuick("Scan error: "+e.getMessage());else setStatus("Scan error: "+e.getMessage());}}
+    private final ScanCallback callback=new ScanCallback(){@Override public void onScanResult(int t,ScanResult result){runOnUiThread(()->{if(!scanning)return;BluetoothDevice d=result.getDevice();String key=d.getAddress();if(devices.containsKey(key))return;String name=result.getScanRecord()==null?null:result.getScanRecord().getDeviceName();if(name==null)name=d.getName();if(quickPending&&!isGtrName(name))return;devices.put(key,d);names.add((name==null?"Unnamed BLE device":name)+" • "+key);deviceRows.notifyDataSetChanged();});}@Override public void onScanFailed(int error){runOnUiThread(()->{if(quickPending)cancelQuick("Scan failed: "+error);else stopScan("Scan failed: "+error);});}};
     private void stopScan(String message){handler.removeCallbacks(scanTimeout);if(scanning&&scanner!=null){try{scanner.stopScan(callback);}catch(Exception ignored){}}scanning=false;if(!message.isEmpty()&&status!=null)setStatus(message);}
-    private void connect(int index){if(transferBusy()){setStatus("Transfer active. Do not switch devices.");return;}if(!permitted())return;stopScan("");closeGatt();BluetoothDevice d=new ArrayList<>(devices.values()).get(index);setStatus("Connecting for service discovery…");try{gatt=d.connectGatt(this,false,gattCallback,BluetoothDevice.TRANSPORT_LE);if(gatt==null){setStatus("Could not connect.");return;}handler.postDelayed(gattTimeout,20000);}catch(Exception e){setStatus("Connection error: "+e.getMessage());}}
-    private final BluetoothGattCallback gattCallback=new BluetoothGattCallback(){@Override public void onConnectionStateChange(BluetoothGatt g,int code,int state){runOnUiThread(()->{if(g!=gatt)return;if(code==BluetoothGatt.GATT_SUCCESS&&state==BluetoothProfile.STATE_CONNECTED){setStatus("Connected. Discovering services…");try{if(!g.discoverServices()){closeGatt();setStatus("Service discovery could not start.");}}catch(Exception e){closeGatt();setStatus("Discovery failed.");}}else{closeGatt();setStatus("Disconnected (status "+code+").");}});}@Override public void onServicesDiscovered(BluetoothGatt g,int code){runOnUiThread(()->{if(g!=gatt)return;handler.removeCallbacks(gattTimeout);if(code!=BluetoothGatt.GATT_SUCCESS){closeGatt();setStatus("Service discovery failed: "+code);return;}report.setLength(0);report.append("BLE GATT service report (device address omitted)\n");for(BluetoothGattService service:g.getServices()){report.append("Service ").append(service.getUuid()).append('\n');for(BluetoothGattCharacteristic ch:service.getCharacteristics()){report.append("  Characteristic ").append(ch.getUuid()).append(" properties=0x").append(Integer.toHexString(ch.getProperties())).append('\n');for(BluetoothGattDescriptor desc:ch.getDescriptors())report.append("    Descriptor ").append(desc.getUuid()).append('\n');}}reportView.setText(report.toString());gattReady=true;setStatus("Connected to watch. Services discovered successfully.");});}
+    private void connect(int index){
+        if(transferBusy()||!permitted())return;
+        if(index<0||index>=devices.size())return;
+        BluetoothDevice d=new ArrayList<>(devices.values()).get(index);
+        if(quickPending){
+            String label=names.get(index);
+            if(!isGtrName(label)){setStatus("Select your named Aolon GTR 3.");return;}
+        }
+        connectDevice(d);
+    }
+    private void connectDevice(BluetoothDevice d){
+        stopScan("");if(watchRows!=null)watchRows.setVisibility(View.GONE);
+        resetGattForQuick();
+        setStatus("Connecting to watch…");
+        try{
+            gatt=d.connectGatt(this,false,gattCallback,BluetoothDevice.TRANSPORT_LE);
+            if(gatt==null){if(quickPending)cancelQuick("Could not connect.");else setStatus("Could not connect.");return;}
+            handler.postDelayed(gattTimeout,20000);
+        }catch(Exception e){if(quickPending)cancelQuick("Connection error: "+e.getMessage());else setStatus("Connection error: "+e.getMessage());}
+    }
+    private final BluetoothGattCallback gattCallback=new BluetoothGattCallback(){@Override public void onConnectionStateChange(BluetoothGatt g,int code,int state){runOnUiThread(()->{if(g!=gatt)return;if(code==BluetoothGatt.GATT_SUCCESS&&state==BluetoothProfile.STATE_CONNECTED){setStatus("Connected. Discovering services…");try{if(!g.discoverServices()){closeGatt();setStatus("Service discovery could not start.");}}catch(Exception e){closeGatt();setStatus("Discovery failed.");}}else{closeGatt();setStatus("Disconnected (status "+code+").");}});}@Override public void onServicesDiscovered(BluetoothGatt g,int code){runOnUiThread(()->{if(g!=gatt)return;handler.removeCallbacks(gattTimeout);if(code!=BluetoothGatt.GATT_SUCCESS){closeGatt();setStatus("Service discovery failed: "+code);return;}report.setLength(0);report.append("BLE GATT service report (device address omitted)\n");for(BluetoothGattService service:g.getServices()){report.append("Service ").append(service.getUuid()).append('\n');for(BluetoothGattCharacteristic ch:service.getCharacteristics()){report.append("  Characteristic ").append(ch.getUuid()).append(" properties=0x").append(Integer.toHexString(ch.getProperties())).append('\n');for(BluetoothGattDescriptor desc:ch.getDescriptors())report.append("    Descriptor ").append(desc.getUuid()).append('\n');}}reportView.setText(report.toString());gattReady=true;setStatus("Connected to watch. Services discovered successfully.");if(quickPending)startProbe();});}
         @Override public void onMtuChanged(BluetoothGatt g,int mtu,int code){
             runOnUiThread(()->{if(g!=gatt||probeStage!=1)return;
                 negotiatedMtu=code==BluetoothGatt.GATT_SUCCESS?mtu:23;
@@ -437,12 +481,12 @@ public class MainActivity extends Activity {
                 if(!id.equals(shortUuid(0x33f1)))return;
                 if(probeStage==7||probeStage==8&&!dialQueryWritten){
                     if(code!=BluetoothGatt.GATT_SUCCESS){failProbe("Dial query write failed: "+code);return;}
-                    dialQueryWritten=true;if(probeStage==8)handler.removeCallbacks(probeTimeout);probeLog("26 01 write acknowledged.");refreshInstall();
+                    dialQueryWritten=true;if(probeStage==8)handler.removeCallbacks(probeTimeout);probeLog("26 01 write acknowledged.");refreshInstall();onCapabilitiesReady();
                     return;
                 }
                 if(probeStage!=4)return;
                 if(code!=BluetoothGatt.GATT_SUCCESS){failProbe("A1 write failed: "+code);return;}
-                probeStage=5;probeLog("A1 write acknowledged; waiting for firmware reply.");
+                probeStage=5;probeLog("A1 write acknowledged; waiting for firmware reply.");finishFirmwareProbe();
             });
         }
         @Override public void onCharacteristicChanged(BluetoothGatt g,BluetoothGattCharacteristic c){
@@ -472,14 +516,16 @@ public class MainActivity extends Activity {
             String name=gatt.getDevice().getName();
             String normalized=name==null?"":name.toUpperCase(Locale.US).replace(" ","");
             if(!normalized.contains("AOLON")||!normalized.contains("GTR3")){
-                setStatus("Select the named Aolon GTR 3 device first.");return;
+                if(quickPending)cancelQuick("Select the named Aolon GTR 3. Nothing uploaded.");
+                else setStatus("Select the named Aolon GTR 3 device first.");return;
             }
             probeTx=probeChar(gatt,0x55ff,0x33f1);
             BluetoothGattCharacteristic rx=probeChar(gatt,0x55ff,0x33f2);
             BluetoothGattCharacteristic dataRx=probeChar(gatt,0x56ff,0x34f2);
             if(probeTx==null||rx==null||dataRx==null||
                     (probeTx.getProperties()&BluetoothGattCharacteristic.PROPERTY_WRITE)==0){
-                setStatus("Required GTR 3 command channels are missing.");return;
+                if(quickPending)cancelQuick("Required GTR 3 command channels missing. Nothing uploaded.");
+                else setStatus("Required GTR 3 command channels are missing.");return;
             }
             probeLog("\nProtocol test: firmware query only; no watch face or firmware files.");
             probeStage=1;setStatus("Testing Bluetooth protocol...");
@@ -535,9 +581,20 @@ public class MainActivity extends Activity {
             probeLog("RX 33F2: "+hex.toString().trim());
             probeLog("Firmware text: "+ascii);
             boolean matches="AB503AV001161".contentEquals(ascii);
-            probeStage=matches?6:9;handler.removeCallbacks(probeTimeout);
-            setStatus(matches?"Firmware verified. Tap Query watch face capabilities.":"Firmware differs from tested GTR 3. Dial query disabled.");
+            firmwareReply=true;firmwareMatches=matches;finishFirmwareProbe();
         });
+    }
+    private void finishFirmwareProbe(){
+        if(probeStage!=5||!firmwareReply)return;
+        probeStage=firmwareMatches?6:9;handler.removeCallbacks(probeTimeout);
+        if(!firmwareMatches){
+            if(quickPending)cancelQuick("Firmware differs from the tested GTR 3. Nothing uploaded.");
+            else setStatus("Firmware differs from tested GTR 3. Dial query disabled.");
+            return;
+        }
+        setStatus("Firmware verified.");
+        if(quickPending)queryDial();
+        else setStatus("Firmware verified. Tap Query watch face capabilities.");
     }
     @SuppressWarnings("deprecation")
     private void queryDial(){
@@ -564,7 +621,7 @@ public class MainActivity extends Activity {
         if(dialQueryWritten)handler.removeCallbacks(probeTimeout);
         probeStage=8;
         if(value.length<16){
-            setStatus("Short dial reply. Copy the report for analysis.");return;
+            if(quickPending)cancelQuick("Short dial reply; nothing uploaded.");else setStatus("Short dial reply. Copy the report for analysis.");return;
         }
         java.nio.ByteBuffer b=java.nio.ByteBuffer.wrap(value).order(java.nio.ByteOrder.BIG_ENDIAN);
         long dialId=Integer.toUnsignedLong(b.getInt(2));
@@ -581,11 +638,12 @@ public class MainActivity extends Activity {
                 (value[10]&255)==0&&(value[15]&255)==2&&negotiatedMtu==247;
         probeLog("Dial capability gate: "+(dialCompatible?"PASS":"FAIL")+" (experimental uploader).");
         setStatus(dialCompatible?"Dial capabilities verified. Select an original watch face.":"Unexpected dial capabilities. Installation disabled.");
-        refreshInstall();
+        refreshInstall();onCapabilitiesReady();
     }
 
     private boolean transferBusy(){return uploader!=null&&uploader.active();}
     private void requestDisconnect(){
+        if(quickPending){cancelQuick("Upload setup cancelled.");return;}
         if(!transferBusy()){stopScan("Stopped.");closeGatt();return;}
         new AlertDialog.Builder(this).setTitle("Interrupt transfer?")
             .setMessage("Stopping may leave the downloadable dial blank. Restore it with the official Aolon app.")
@@ -593,9 +651,118 @@ public class MainActivity extends Activity {
             .setPositiveButton("Disconnect",(d,w)->{stopScan("Stopped.");closeGatt();}).show();
     }
     private void refreshInstall(){
+        if(quickButton!=null)quickButton.setEnabled(!quickPending&&!transferBusy());
         if(installDialButton!=null)installDialButton.setEnabled(
-            !transferBusy()&&uploader==null&&gattReady&&probeStage==8&&dialCompatible&&dialQueryWritten&&
+            !quickPending&&!transferBusy()&&uploader==null&&gattReady&&probeStage==8&&dialCompatible&&dialQueryWritten&&
             selectedDial!=null&&selectedDial.length<=dialCapacity);
+    }
+    private android.content.SharedPreferences prefs(){return getSharedPreferences("face-studio-setup",MODE_PRIVATE);}
+    private File templateFile(){return new File(getFilesDir(),"original-22308001.bin");}
+    private void saveTemplate(byte[] data){
+        android.util.AtomicFile store=new android.util.AtomicFile(templateFile());
+        FileOutputStream out=null;
+        try{out=store.startWrite();out.write(data);store.finishWrite(out);}
+        catch(Exception e){if(out!=null)store.failWrite(out);probeLog("Template cache unavailable: "+e.getMessage());}
+    }
+    private void restoreTemplate(){
+        try{
+            android.util.AtomicFile store=new android.util.AtomicFile(templateFile());
+            if(!templateFile().exists())return;
+            byte[] data=store.readFully();
+            if(DialTransfer.validateOriginal(data)==22308001L)customBase=data;
+        }catch(Exception e){customBase=null;}
+    }
+    private void updateSetupInfo(){
+        if(setupInfo!=null)setupInfo.setText((customBase!=null?(templateFile().exists()?"Template saved":"Template loaded"):"Template required")+" • "+
+            (prefs().contains("verifiedWatch")?"Watch remembered":"Choose watch on first upload"));
+    }
+    private static boolean isGtrName(String name){
+        String n=name==null?"":name.toUpperCase(Locale.US).replace(" ","");
+        return n.contains("AOLON")&&n.contains("GTR3");
+    }
+    private void requestQuickUpload(){
+        if(quickPending||transferBusy())return;
+        if(!prefs().getBoolean("uploadWarningAccepted",false)){
+            new AlertDialog.Builder(this).setTitle("Upload to your watch")
+                .setMessage("Upload replaces the downloadable watch face. Keep the watch charged and nearby, and close the official Aolon app. If interrupted, use the official app to restore the dial. Future taps on Upload to watch will install directly after compatibility checks.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,i)->{
+                    prefs().edit().putBoolean("uploadWarningAccepted",true).apply();startQuickUpload();
+                }).show();
+        }else startQuickUpload();
+    }
+    private void startQuickUpload(){
+        if(quickPending||transferBusy())return;
+        stopScan("");closeGatt();quickPending=true;refreshInstall();
+        transferProgress.setProgress(0);
+        if(customBase==null)restoreTemplate();
+        updateSetupInfo();
+        if(customBase==null){
+            setStatus("First setup: choose the original 22308001.bin.");
+            pickDial();
+        }else quickGenerateAndConnect();
+    }
+    private void quickGenerateAndConnect(){
+        if(!quickPending)return;
+        setStatus("Generating your watch face…");
+        // Let the status paint before the existing synchronous encoder runs.
+        handler.post(()->{
+            if(!quickPending)return;
+            generateCustomDial();
+            if(!quickPending)return;
+            if(!generatedSelected||selectedDial==null){cancelQuick("Generation failed; check the template and layout.");return;}
+            handler.removeCallbacks(quickTimeout);handler.postDelayed(quickTimeout,120000);
+            quickConnectOrScan();
+        });
+    }
+    private void quickConnectOrScan(){
+        if(!quickPending)return;
+        if(adapter==null){cancelQuick("Bluetooth unavailable.");return;}
+        if(!permitted()){
+            requestPermissions(Build.VERSION.SDK_INT>=31?new String[]{Manifest.permission.BLUETOOTH_SCAN,Manifest.permission.BLUETOOTH_CONNECT}:new String[]{Manifest.permission.ACCESS_FINE_LOCATION},BT_PERMS);
+            return;
+        }
+        try{
+            if(!adapter.isEnabled()){startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE),BT_ON);return;}
+            String address=prefs().getString("verifiedWatch","");
+            if(BluetoothAdapter.checkBluetoothAddress(address)){
+                connectDevice(adapter.getRemoteDevice(address));return;
+            }
+            startScan();
+            setStatus("First setup: select your Aolon GTR 3 from the results.");
+        }catch(Exception e){cancelQuick("Bluetooth setup failed: "+e.getMessage());}
+    }
+    private void resetGattForQuick(){
+        quickResetting=quickPending;
+        try{closeGatt();}finally{quickResetting=false;}
+    }
+    private void cancelQuick(String message){
+        quickPending=false;handler.removeCallbacks(quickTimeout);
+        stopScan("");closeGatt();if(watchRows!=null)watchRows.setVisibility(View.GONE);
+        setStatus(message);transferView.setText("No upload started. Tap Upload to watch to retry.");refreshInstall();
+    }
+    private void onCapabilitiesReady(){
+        if(probeStage!=8||!dialQueryWritten)return;
+        if(!dialCompatible){
+            if(quickPending)cancelQuick("Watch capabilities did not match. Nothing uploaded.");
+            return;
+        }
+        if(gatt==null||!permitted())return;
+        try{
+            if(!isGtrName(gatt.getDevice().getName())){
+                if(quickPending)cancelQuick("Watch name did not match. Nothing uploaded.");return;
+            }
+            prefs().edit().putString("verifiedWatch",gatt.getDevice().getAddress()).apply();
+            updateSetupInfo();
+        }catch(Exception e){if(quickPending)cancelQuick("Unable to verify watch identity.");return;}
+        if(!quickPending)return;
+        if(!generatedSelected||selectedDial==null||selectedDial.length>dialCapacity){
+            cancelQuick("Generated dial is missing or too large.");return;
+        }
+        quickPending=false;handler.removeCallbacks(quickTimeout);
+        // Same checked transfer path as manual installation; no bypass.
+        setStatus("Watch verified. Uploading your design…");
+        beginDialInstall();refreshInstall();
+        if(!transferBusy())setStatus("Upload did not start. Check Advanced diagnostics.");
     }
     private void pickDial(){
         if(transferBusy()){setStatus("Transfer active.");return;}
@@ -615,14 +782,16 @@ public class MainActivity extends Activity {
             byte[] data=out.toByteArray();
             selectedDialId=DialTransfer.validateOriginal(data);
             selectedDial=data;
-            if(selectedDialId==22308001L)customBase=data.clone();
+            if(selectedDialId==22308001L){
+                customBase=data.clone();saveTemplate(data);
+            }
             selectedDialView.setText(selectedDialId+".bin · "+data.length+" bytes · original SHA-256 verified");
             transferView.setText("File validated. Run both watch queries before installing.");
             transferProgress.setProgress(0);
         }catch(Exception e){
             selectedDialView.setText("File rejected: "+e.getMessage());
         }
-        refreshInstall();
+        updateSetupInfo();refreshInstall();
     }
     private void generateCustomDial(){
         if(transferBusy()){setStatus("Transfer active.");return;}
@@ -645,7 +814,7 @@ public class MainActivity extends Activity {
         }catch(Exception e){invalidateGeneratedDesign();setStatus("Custom generation failed: "+e.getMessage());}
     }
     private void exportCustomDial(){
-        if(transferBusy()||!generatedSelected||selectedDial==null){setStatus("Generate a custom dial first; no active transfer.");return;}
+        if(quickPending||transferBusy()||!generatedSelected||selectedDial==null){setStatus("Generate a custom dial first; no active upload.");return;}
         Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("application/octet-stream");
         i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"22308001-custom.bin");
         startActivityForResult(i,SAVE_CUSTOM);
@@ -714,6 +883,8 @@ public class MainActivity extends Activity {
     }
 
     private void closeGatt(){
+        if(!quickResetting){quickPending=false;handler.removeCallbacks(quickTimeout);}
+        firmwareReply=false;firmwareMatches=false;
         handler.removeCallbacks(transferTimeout);
         if(uploader!=null&&uploader.active()){
             uploader.abandon();
@@ -724,6 +895,6 @@ public class MainActivity extends Activity {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         handler.removeCallbacks(gattTimeout);handler.removeCallbacks(probeTimeout);gattReady=false;probeStage=0;probeTx=null;
         dialCompatible=false;dialQueryWritten=false;dialCapacity=0;negotiatedMtu=23;refreshInstall();BluetoothGatt old=gatt;gatt=null;if(old!=null){try{old.disconnect();}catch(Exception ignored){}try{old.close();}catch(Exception ignored){}}}
-    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==BT_PERMS){if(permitted())startScan();else setStatus("Bluetooth permission is required to scan.");}}
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==BT_PERMS){if(permitted()){if(quickPending)quickConnectOrScan();else startScan();}else if(quickPending)cancelQuick("Bluetooth permission is required.");else setStatus("Bluetooth permission is required to scan.");}}
     @Override protected void onDestroy(){stopScan("");closeGatt();handler.removeCallbacksAndMessages(null);super.onDestroy();}
 }
