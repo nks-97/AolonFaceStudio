@@ -78,6 +78,7 @@ public class MainActivity extends Activity {
     private Button continueButton;
     private TextView detailTitle;
     private Dialog toolDialog;
+    private View toolGrip;
     private final int[] navIcons={R.drawable.ic_studio_gallery,R.drawable.ic_studio_designer,R.drawable.ic_studio_watch,R.drawable.ic_studio_settings};
     private final int[] toolIcons={R.drawable.ic_studio_background,R.drawable.ic_studio_clock,R.drawable.ic_studio_layers,R.drawable.ic_studio_styles};
     // The canvas never participates in either scrolling container.
@@ -313,7 +314,7 @@ public class MainActivity extends Activity {
         }
         toolScroll.scrollTo(0,0);
         if(toolDialog!=null&&toolDialog.isShowing())return;
-        Dialog sheet=new Dialog(this);
+        ToolResizeDialog sheet=new ToolResizeDialog();
         sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
         // Reuse the same controls (and their listeners) across all tool visits.
         if(detailPage.getParent() instanceof android.view.ViewGroup)
@@ -340,8 +341,74 @@ public class MainActivity extends Activity {
             // Prefer the space below the canvas; shorter displays can overlap it.
             int height=Math.max(1,Math.min(available*55/100,Math.max(dp(240),below)));
             w.setLayout(WindowManager.LayoutParams.MATCH_PARENT,height);
+            sheet.setHeightBounds(height,available);
         }
     }
+
+    // Handle the existing grip at the Dialog boundary, before the ScrollView
+    // or any child receives the gesture. Nothing in the panel layout changes.
+    private final class ToolResizeDialog extends Dialog {
+        private final int[] gripPosition=new int[2];
+        private int initialHeight,maximumHeight,currentHeight,startHeight,pointerId;
+        private float startY;
+        private boolean resizing,dragging,multiTouch;
+
+        ToolResizeDialog(){super(MainActivity.this);}
+
+        void setHeightBounds(int initial,int available){
+            initialHeight=initial;
+            currentHeight=initial;
+            maximumHeight=ToolGripResize.maximum(initial,available);
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event){
+            int action=event.getActionMasked();
+            if(action==MotionEvent.ACTION_DOWN){
+                resizing=false;dragging=false;multiTouch=false;
+                if(currentHeight>0&&toolGrip!=null&&toolGrip.isShown()
+                        &&toolGrip.getWidth()>0&&toolGrip.getHeight()>0){
+                    toolGrip.getLocationOnScreen(gripPosition);
+                    // Expand the invisible hit area only: the original bar is
+                    // still exactly 32 x 4 dp, and no extra row is added.
+                    float cx=gripPosition[0]+toolGrip.getWidth()/2f;
+                    float cy=gripPosition[1]+toolGrip.getHeight()/2f;
+                    if(ToolGripResize.hits(event.getRawX(),event.getRawY(),
+                            cx,cy,dp(32),dp(14))){
+                        resizing=true;
+                        pointerId=event.getPointerId(0);
+                        startY=event.getRawY();
+                        startHeight=currentHeight;
+                        return true;
+                    }
+                }
+            }
+            if(!resizing)return super.dispatchTouchEvent(event);
+            if(action==MotionEvent.ACTION_POINTER_DOWN)multiTouch=true;
+            if(action==MotionEvent.ACTION_MOVE&&!multiTouch
+                    &&event.getPointerCount()==1&&event.getPointerId(0)==pointerId){
+                // Raw screen coordinates remain stable as the bottom-aligned
+                // window's top edge moves. Never use local event.getY().
+                float delta=startY-event.getRawY();
+                if(Math.abs(delta)>ViewConfiguration.get(MainActivity.this).getScaledTouchSlop())
+                    dragging=true;
+                if(dragging){
+                    int next=ToolGripResize.height(initialHeight,maximumHeight,
+                            startHeight,Math.round(delta));
+                    Window window=getWindow();
+                    if(window!=null&&isShowing()&&next!=currentHeight){
+                        currentHeight=next;
+                        // Preserve the original full width and bottom gravity.
+                        window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,next);
+                    }
+                }
+            }else if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){
+                // No tap-to-expand or separate controls.
+                resizing=false;dragging=false;multiTouch=false;
+            }
+            return true;
+        }
+    }
+
     private void resetToolButtons(){
         for(int i=0;i<toolButtons.length;i++){
             Button b=toolButtons[i];if(b==null)continue;
@@ -842,7 +909,7 @@ public class MainActivity extends Activity {
 
         detailPage=column();detailPage.setBackground(rounded(PANEL,20));
         detailPage.setPadding(dp(10),dp(6),dp(10),dp(6));
-        View handle=new View(this);handle.setBackground(rounded(0xff65737e,3));
+        toolGrip=new View(this);View handle=toolGrip;handle.setBackground(rounded(0xff65737e,3));
         LinearLayout.LayoutParams grip=new LinearLayout.LayoutParams(dp(32),dp(4));grip.gravity=Gravity.CENTER_HORIZONTAL;grip.bottomMargin=dp(4);detailPage.addView(handle,grip);
         LinearLayout detailHeader=new LinearLayout(this);detailHeader.setGravity(Gravity.CENTER_VERTICAL);
         detailTitle=text("Tools",19,WHITE);detailHeader.addView(detailTitle,new LinearLayout.LayoutParams(0,-2,1));
