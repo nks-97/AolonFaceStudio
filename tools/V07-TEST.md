@@ -1,0 +1,11 @@
+# v0.7 experimental live clock layout
+- Keep the working v0.6.2 APK and source backup.
+- Select original `22308001.bin`; choose a photo or preset.
+- Set the two-line clock X/Y group center, size (75–125%) and color. The preview is approximate.
+- Generate custom watch face, run both Bluetooth queries, and install.
+- Test position/color at 100% first, then size separately. Original color and 100% at X=96, Y=194 is byte-identical to v0.6.2 background generation.
+- The date, counter, other resources and thumbnail remain original. Overlap is possible; keep the clock in the circular screen.
+- Size changes resample existing 14-frame hour/minute strips; unknown short tokens are preserved, not interpreted. Font family is unchanged. Actual watch behavior is unverified.
+- The adaptive background encoder and BLE transfer engine are unchanged. Only the two original samples remain accepted by the picker.
+- Generated designs become invalid after edits and must be regenerated. Reconnect after each transfer.
+- Host test: `javac -d test-out app/src/main/java/com/example/aolonfaces/{CustomDial,DialTransfer,DialLayout}.java tools/{DialTransferSelfTest,DialLayoutSelfTest}.java` then `java -cp test-out com.example.aolonfaces.DialLayoutSelfTest /path/to/22308001.bin` (Bash).
