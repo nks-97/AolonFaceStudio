@@ -1,4 +1,4 @@
-# v0.6 template background generator (experimental)
+# v0.6.1 template background generator (experimental)
 
 This update keeps the v0.5 transfer implementation and original-file allowlist.
 Only an in-memory file generated from a SHA-256-verified 22308001.bin template
@@ -15,11 +15,15 @@ The first custom dial test may fail or leave the downloadable slot blank.
 
 The generator only replaces the first 466 x 466 PA image. Existing dynamic
 elements, original thumbnail, file ID and unknown metadata are preserved.
-It uses fixed-length rows of opaque RGB565 literal runs (up to 63 pixels each).
-Original sample row offsets and token lengths were checked independently.
+v0.6.1 replaces the v0.6 940-byte literal rows with alpha + RGB565 repeated-color
+tokens (observed in the original PA resource). Transparent corners are encoded
+explicitly and visible horizontal spans are sampled at up to 8 pixels per color.
+This trades image detail for much shorter rows. Row offsets are recalculated.
 Resource pointers, the inner and outer lengths and the outer CRC32 are updated.
-The 546383-byte result is below the observed 1572864-byte capacity.
-Color rendering and firmware acceptance of this encoding remain untested.
+The 199479-byte result is below the observed 1572864-byte capacity.
+The user's v0.6 transfer succeeded but the picture did not appear; the cause
+is not proven. Actual rendering and firmware acceptance of this variant remain
+untested. The original thumbnail and ID are still unchanged.
 The preview above the editor is illustrative, not the original dynamic layout.
 
 Host test (JDK 17, from repository root):

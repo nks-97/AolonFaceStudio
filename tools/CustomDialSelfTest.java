@@ -5,17 +5,28 @@ import java.util.zip.CRC32;
 public final class CustomDialSelfTest {
     static void check(boolean c,String m){if(!c)throw new AssertionError(m);}
     static int u16(byte[] a,int p){return (a[p]&255)|((a[p+1]&255)<<8);}
+    static boolean inside(int x,int y){int dx=2*x-465,dy=2*y-465;return dx*dx+dy*dy<=466*466;}
+    static int i32(byte[] a,int p){return u16(a,p)|(u16(a,p+2)<<16);}
     static void verify(byte[] a,int[] pixels){
-        int p=256+950;
-        for(int y=0;y<466;y++)for(int x=0;x<466;){
-            int n=a[p++]&63;
-            for(int k=0;k<n;k++,x++){
-                int c=pixels[y*466+x];
+        int base=24+i32(a,76),end=24+i32(a,96);
+        int data=base+950,p=data,avg=u16(a,base+10);
+        for(int y=0;y<466;y++){
+            check(p==data+y*avg+(short)u16(a,base+16+y*2),"Row offset");
+            int rowStart=p;
+            for(int x=0;x<466;){
+                int op=a[p++]&255,n=op&63,alpha=a[p++]&255;
+                int actual=u16(a,p);p+=2;
+                check(op>=128&&op<192&&n>0&&n<=466-x,"Repeat token");
+                int c=pixels[y*466+x+n/2];
                 int expected=((c>>>19)&31)<<11|((c>>>10)&63)<<5|((c>>>3)&31);
-                check(u16(a,p)==expected,"RGB565 mismatch");p+=2;
+                for(int k=0;k<n;k++)check(alpha==(inside(x+k,y)?255:0),"Alpha mask");
+                check(actual==(alpha==255?expected:0),"RGB565 sample mismatch");
+                x+=n;
             }
+            check(p-rowStart<=244,"Row too long");
         }
-        check(p==256+950+466*940,"Image length");
+        check(p==end,"Image length");
+        check(p==data+466*avg+(short)u16(a,base+16+466*2),"Final offset");
     }
     public static void main(String[] args)throws Exception{
         byte[] original=Files.readAllBytes(Paths.get(args[0]));
@@ -35,6 +46,6 @@ public final class CustomDialSelfTest {
         CRC32 crc=new CRC32();crc.update(corrupt,24,corrupt.length-24);
         long v=crc.getValue();for(int i=0;i<4;i++)corrupt[8+i]=(byte)(v>>>(8*i));
         try{CustomDial.validateGenerated(original,corrupt);throw new AssertionError("Modified assets accepted");}catch(java.io.IOException expected){}
-        System.out.println("PASS: RGB565 pixels, row framing, offsets, CRC, retained assets, corruption rejection and simulated upload. Generated size: "+generated.length);
+        System.out.println("PASS: sampled RGB565, alpha mask, row bounds, offsets, CRC, retained assets, corruption rejection and simulated upload. Generated size: "+generated.length);
     }
 }

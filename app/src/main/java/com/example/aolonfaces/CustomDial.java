@@ -1,15 +1,17 @@
 package com.example.aolonfaces;
 
 import java.io.IOException;
+import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
 import java.util.zip.CRC32;
 
 /** Template-preserving WF 0A04 / PA 0001 background replacement.
  * Only a hash-verified 22308001 original is accepted. No arbitrary BIN import.
- * Fixed-length opaque RGB565 literal rows avoid signed row-offset overflow.
+ * Use alpha + RGB565 repeated-color tokens, observed in the vendor sample.
+ * Limit row size using 8-pixel horizontal sampling; rendering is experimental.
  */
 final class CustomDial {
-    static final int SIDE=466, ROW=940, PA_HEADER=16+2*(SIDE+1);
+    static final int SIDE=466, PA_HEADER=16+2*(SIDE+1), SPAN=8, MAX_ROW=244;
     private static final int TABLE=76, ENTRY=20, LIMIT=1572864;
     private static int u16(byte[] a,int p){return (a[p]&255)|((a[p+1]&255)<<8);}
     private static int i32(byte[] a,int p){return u16(a,p)|(u16(a,p+2)<<16);}
@@ -25,19 +27,7 @@ final class CustomDial {
             &&original[24]==0x57&&original[25]==0x46&&original[26]==0x0a&&original[27]==4
             &&original[80]==2&&original[81]==0x10,"Unexpected WF template layout");
         checkOriginalRows(original,start,end);
-        byte[] pa=new byte[PA_HEADER+SIDE*ROW];
-        System.arraycopy(original,start,pa,0,16);
-        put16(pa,10,ROW);
-        // All 467 signed row corrections are zero because rows have equal length.
-        int p=PA_HEADER;
-        for(int y=0;y<SIDE;y++){
-            for(int x=0;x<SIDE;){
-                int n=Math.min(63,SIDE-x);
-                pa[p++]=(byte)(0xc0|n);
-                for(int k=0;k<n;k++,x++){put16(pa,p,color(pixels[y*SIDE+x]));p+=2;}
-            }
-        }
-        require(p==pa.length,"Encoder size mismatch");
+        byte[] pa=encodeBackground(original,start,pixels);
         int delta=pa.length-(end-start);
         byte[] result=new byte[original.length+delta];
         require(result.length<=LIMIT,"Generated dial exceeds 1.5 MiB");
@@ -56,6 +46,44 @@ final class CustomDial {
         put32(result,8,(int)crc.getValue());
         validateGenerated(original,result);
         return result;
+    }
+    // Circle mask in pixel-center coordinates. Retain transparent corners.
+    private static boolean inside(int x,int y){
+        int dx=2*x+1-SIDE,dy=2*y+1-SIDE;
+        return dx*dx+dy*dy<=SIDE*SIDE;
+    }
+    private static byte[] encodeBackground(byte[] original,int start,int[] pixels)throws IOException{
+        ByteArrayOutputStream rows=new ByteArrayOutputStream(SIDE*MAX_ROW);
+        int[] offsets=new int[SIDE+1];
+        for(int y=0;y<SIDE;y++){
+            offsets[y]=rows.size();
+            int x=0;
+            while(x<SIDE){
+                boolean visible=inside(x,y);
+                int n=1,cap=visible?SPAN:63;
+                while(n<cap&&x+n<SIDE&&inside(x+n,y)==visible)n++;
+                int c=visible?color(pixels[y*SIDE+x+n/2]):0;
+                rows.write(0x80|n);
+                rows.write(visible?255:0);
+                rows.write(c&255);
+                rows.write((c>>>8)&255);
+                x+=n;
+            }
+            require(rows.size()-offsets[y]<=MAX_ROW,"Encoded row too large");
+        }
+        offsets[SIDE]=rows.size();
+        int avg=rows.size()/SIDE;
+        byte[] pa=new byte[PA_HEADER+rows.size()];
+        System.arraycopy(original,start,pa,0,16);
+        put16(pa,10,avg);
+        for(int y=0;y<=SIDE;y++){
+            int correction=offsets[y]-y*avg;
+            require(correction>=Short.MIN_VALUE&&correction<=Short.MAX_VALUE,"PA row correction overflow");
+            put16(pa,16+2*y,correction);
+        }
+        byte[] data=rows.toByteArray();
+        System.arraycopy(data,0,pa,PA_HEADER,data.length);
+        return pa;
     }
     // Checks inferred PA row framing against the known vendor original.
     static void checkOriginalRows(byte[] a,int start,int end)throws IOException{
@@ -82,7 +110,9 @@ final class CustomDial {
     static void validateGenerated(byte[] original,byte[] a)throws Exception {
         require(DialTransfer.validateOriginal(original)==22308001L,"Invalid base");
         int start=24+i32(original,TABLE),end=24+i32(original,TABLE+ENTRY);
-        int n=PA_HEADER+SIDE*ROW,delta=n-(end-start);
+        require(a.length>=start+PA_HEADER&&a.length<=LIMIT,"Invalid generated size");
+        int n=a.length-original.length+(end-start),delta=n-(end-start);
+        require(n>PA_HEADER&&n<=PA_HEADER+SIDE*MAX_ROW,"Invalid background size");
         require(a.length==original.length+delta&&a.length<=LIMIT
             &&i32(a,4)==a.length-24&&i32(a,72)==a.length-24,"Generated length mismatch");
         CRC32 crc=new CRC32();crc.update(a,24,a.length-24);
@@ -95,17 +125,26 @@ final class CustomDial {
         require(Arrays.equals(expected,Arrays.copyOf(a,start)),"Unexpected header changes");
         require(Arrays.equals(Arrays.copyOfRange(original,end,original.length),
             Arrays.copyOfRange(a,start+n,a.length)),"Dynamic assets changed");
-        byte[] hdr=Arrays.copyOfRange(original,start,start+16);put16(hdr,10,ROW);
+        int avg=u16(a,start+10);
+        require(avg==(n-PA_HEADER)/SIDE,"PA average row size mismatch");
+        byte[] hdr=Arrays.copyOfRange(original,start,start+16);put16(hdr,10,avg);
         require(Arrays.equals(hdr,Arrays.copyOfRange(a,start,start+16)),"PA header mismatch");
-        for(int i=start+16;i<start+PA_HEADER;i++)require(a[i]==0,"Unexpected row correction");
-        int p=start+PA_HEADER;
+        int data=start+PA_HEADER,p=data,stop=start+n;
         for(int y=0;y<SIDE;y++){
+            require(p==data+y*avg+(short)u16(a,start+16+2*y),"PA row start mismatch");
+            int rowStart=p;
             for(int x=0;x<SIDE;){
-                int k=Math.min(63,SIDE-x);
-                require((a[p++]&255)==(0xc0|k),"Unexpected literal run");
-                p+=2*k;x+=k;
+                require(p+4<=stop,"Truncated repeat token");
+                int op=a[p++]&255,alpha=a[p++]&255,k=op&63;
+                int c=u16(a,p);p+=2;
+                require(op>=128&&op<192&&k>0&&x+k<=SIDE,"Invalid repeat token");
+                require(alpha==0||alpha==255,"Unexpected alpha");
+                require(alpha==0?c==0:k<=SPAN,"Unexpected color or span");
+                for(int i=0;i<k;i++)require(inside(x+i,y)==(alpha==255),"Circle mask mismatch");
+                x+=k;
             }
+            require(p-rowStart<=MAX_ROW,"Row exceeds limit");
         }
-        require(p==start+n,"Generated image end mismatch");
+        require(p==stop&&p==data+SIDE*avg+(short)u16(a,start+16+2*SIDE),"Generated image end mismatch");
     }
 }
