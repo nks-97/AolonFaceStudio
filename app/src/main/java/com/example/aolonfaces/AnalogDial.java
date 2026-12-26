@@ -31,7 +31,13 @@ final class AnalogDial {
         }
         return copy;
     }
-    static int count(AnalogDesign d){return d.mode==AnalogDesign.DIGITAL?0:d.showSeconds?3:2;}
+    static int[] visibleHands(AnalogDesign d){
+        int[] result=new int[d.mode==AnalogDesign.DIGITAL?0:Integer.bitCount(d.handMask)];
+        int p=0;
+        for(int i=0;i<3;i++)if(d.handVisible(i))result[p++]=i;
+        return result;
+    }
+    static int count(AnalogDesign d){return visibleHands(d).length;}
     // Observed hand assets point right and have a local pivot near the left.
     // Rotate the editor's upward-facing sprite clockwise by 90 degrees.
     static AnalogDesign.Sprite right(AnalogDesign.Hand h){
@@ -74,13 +80,13 @@ final class AnalogDial {
     }
     static byte[] make(int[] pixels,ElementLayout.Element[] effective,byte[][] masks,AnalogDesign design)throws Exception{
         byte[] base=NativeDial.make(pixels,effective,masks);
-        int n=count(design);
-        if(n==0)return base;
+        int[] ids=visibleHands(design);int n=ids.length;
+        if(n==0){validate(base,effective,design);return base;}
         byte[][] resources=new byte[n][];
         AnalogDesign.Sprite[] sprites=new AnalogDesign.Sprite[n];
         int total=0,shift=ENTRY*n,thumb=at(base,8);
         for(int i=0;i<n;i++){
-            sprites[i]=right(design.hand(i));resources[i]=encode(sprites[i]);total+=resources[i].length;
+            sprites[i]=right(design.hand(ids[i]));resources[i]=encode(sprites[i]);total+=resources[i].length;
         }
         require(base.length+shift+total<=NativeDial.LIMIT,"Analog dial exceeds device capacity");
         byte[] a=new byte[base.length+shift+total];
@@ -92,7 +98,7 @@ final class AnalogDial {
         int p=thumb+shift;
         for(int i=0;i<n;i++){
             int e=entry(8+i);
-            p32(a,e,p-24);p16(a,e+4,0x0501+(i<<8));p16(a,e+6,1);
+            p32(a,e,p-24);p16(a,e+4,0x0501+(ids[i]<<8));p16(a,e+6,1);
             p16(a,e+8,design.cx);p16(a,e+10,design.cy);
             p16(a,e+12,sprites[i].pivotX);p16(a,e+14,sprites[i].pivotY);p16(a,e+16,900);
             System.arraycopy(resources[i],0,a,p,resources[i].length);p+=resources[i].length;
@@ -107,20 +113,20 @@ final class AnalogDial {
         require(digest!=null&&MessageDigest.isEqual(NativeDial.digest(a),digest),"Generated file changed; regenerate");
     }
     static void validate(byte[] a,ElementLayout.Element[] effective,AnalogDesign design)throws Exception{
-        int n=count(design);
+        int[] ids=visibleHands(design);int n=ids.length;
+        if(design.mode==AnalogDesign.ANALOG)
+            require(effective[0].hidden&&effective[1].hidden,"Analog-only digits must be hidden");
         if(n==0){NativeDial.validate(a,effective);return;}
         require(a!=null&&a.length>entry(BASE+n)&&a.length<=NativeDial.LIMIT,"Invalid analog file size");
         require(i32(a,4)==a.length-24&&i32(a,72)==a.length-24&&u16(a,70)==BASE+n,"Invalid analog header");
         CRC32 crc=new CRC32();crc.update(a,24,a.length-24);
         require((int)crc.getValue()==i32(a,8),"Analog CRC mismatch");
-        if(design.mode==AnalogDesign.ANALOG)
-            require(effective[0].hidden&&effective[1].hidden,"Analog-only digits must be hidden");
         int first=at(a,8),last=at(a,8+n);
         require(first>entry(BASE+n)&&last>first&&last<a.length,"Invalid analog resource range");
         for(int i=0;i<n;i++){
             int e=entry(8+i),from=at(a,8+i),end=at(a,9+i);
-            AnalogDesign.Sprite sprite=right(design.hand(i));
-            require(u16(a,e+4)==0x0501+(i<<8)&&u16(a,e+6)==1&&u16(a,e+8)==design.cx&&
+            AnalogDesign.Sprite sprite=right(design.hand(ids[i]));
+            require(u16(a,e+4)==0x0501+(ids[i]<<8)&&u16(a,e+6)==1&&u16(a,e+8)==design.cx&&
                 u16(a,e+10)==design.cy&&u16(a,e+12)==sprite.pivotX&&u16(a,e+14)==sprite.pivotY&&
                 u16(a,e+16)==900&&u16(a,e+18)==0,"Invalid analog hand metadata");
             require(from>=first&&end>from&&end<=last,"Invalid hand pointer");

@@ -6,7 +6,7 @@ public final class AnalogDesignSelfTest {
     private static void check(boolean b,String m){if(!b)throw new AssertionError(m);}
     public static void main(String[] args){
         AnalogDesign defaults=AnalogDesign.defaults();
-        check(defaults.mode==AnalogDesign.DIGITAL&&!defaults.digitalMarkers,"Digital remains default");
+        check(defaults.mode==AnalogDesign.DIGITAL&&defaults.showMarkers,"Digital remains default");
         check(defaults.cx==233&&defaults.cy==233,"Default pivot");
         AnalogDesign edited=defaults.mode(AnalogDesign.ANALOG).center(273,273).markers(3).seconds(false);
         check(Math.hypot(edited.cx-233,edited.cy-233)<=40.01,"Pivot radial bound");

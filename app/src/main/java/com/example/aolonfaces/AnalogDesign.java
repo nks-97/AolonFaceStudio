@@ -9,13 +9,16 @@ final class AnalogDesign {
     static final String[] MODES={"Digital","Analog","Hybrid"};
     static final String[] HANDS={"Hour","Minute","Second"};
     static final String[] SHAPES={"Classic","Slim","Bold"};
-    static final String[] MARKERS={"None","Ticks","Numbers","Roman"};
+    static final String[] MARKERS={"None","Classic ticks","Arabic + ticks","Roman + ticks","Hour batons","Hour dots","12 / 3 / 6 / 9","Arabic only","Roman only","Diamond indices","Railway track","Minute dots","Triangle indices","Minimal quarters","Double ring"};
+    static final int MARKER_MIN_RADIUS=175, MARKER_MAX_RADIUS=221;
+    static final int MARKER_MIN_SIZE=60, MARKER_MAX_SIZE=140;
     static final int[] LENGTH_MIN={45,65,80}, LENGTH_MAX={145,175,180};
     static final int[] WIDTH_MAX={30,24,12};
-    static final int[] COLORS={0xffffffff,0xffe6d7b5,0xff79e2ca,0xffef8759,0xff76bfff,0xff191919};
+    static final int[] COLORS={0xffffffff,0xffe6d7b5,0xff79e2ca,0xffef8759,0xff76bfff,0xff191919,0xffe0e0e0,0xffff4444,0xffffbf00,0xffb58aff,0xff00d6cf,0xff90c95a};
 
     final int mode,cx,cy,markers,markerColor;
-    final boolean showSeconds,digitalMarkers;
+    final boolean showSeconds,showMarkers;
+    final int handMask,markerRadius,markerSize;
     private final Hand[] hands;
     static final class Hand {
         final int length,width,color,shape,tail;
@@ -29,16 +32,17 @@ final class AnalogDesign {
         Hand shape(int n){return new Hand(length,width,color,n,tail);}
     }
     static AnalogDesign defaults(){
-        return new AnalogDesign(DIGITAL,233,233,1,0xffe6d7b5,true,false,
+        return new AnalogDesign(DIGITAL,233,233,1,0xffe6d7b5,7,true,221,100,
             new Hand[]{new Hand(100,14,0xffe6d7b5,0,17),
                        new Hand(150,10,0xffe6d7b5,0,20),
                        new Hand(172,3,0xffef8759,1,24)});
     }
-    private AnalogDesign(int mode,int cx,int cy,int markers,int markerColor,boolean seconds,
-                         boolean digitalMarkers,Hand[] hands){
+    private AnalogDesign(int mode,int cx,int cy,int markers,int markerColor,int handMask,
+                         boolean showMarkers,int markerRadius,int markerSize,Hand[] hands){
         if(mode<0||mode>2||cx<193||cx>273||cy<193||cy>273||
            Math.hypot(cx-233,cy-233)>40.01||markers<0||markers>=MARKERS.length||
-           hands==null||hands.length!=3)throw new IllegalArgumentException("Invalid analog layout");
+           handMask<0||handMask>7||markerRadius<MARKER_MIN_RADIUS||markerRadius>MARKER_MAX_RADIUS||
+           markerSize<MARKER_MIN_SIZE||markerSize>MARKER_MAX_SIZE||hands==null||hands.length!=3)throw new IllegalArgumentException("Invalid analog layout");
         for(int i=0;i<3;i++){
             Hand h=hands[i];
             if(h==null||h.length<LENGTH_MIN[i]||h.length>LENGTH_MAX[i]||
@@ -47,20 +51,30 @@ final class AnalogDesign {
         }
         this.mode=mode;this.cx=cx;this.cy=cy;this.markers=markers;
         this.markerColor=0xff000000|(markerColor&0xffffff);
-        this.showSeconds=seconds;this.digitalMarkers=digitalMarkers;this.hands=hands.clone();
+        this.handMask=handMask;this.showSeconds=(handMask&4)!=0;this.showMarkers=showMarkers;
+        this.markerRadius=markerRadius;this.markerSize=markerSize;this.hands=hands.clone();
     }
     Hand hand(int i){return hands[i];}
-    AnalogDesign mode(int n){return new AnalogDesign(n,cx,cy,markers,markerColor,showSeconds,digitalMarkers,hands);}
+    AnalogDesign mode(int n){return new AnalogDesign(n,cx,cy,markers,markerColor,handMask,showMarkers,markerRadius,markerSize,hands);}
     AnalogDesign center(int x,int y){
         double dx=x-233,dy=y-233,d=Math.hypot(dx,dy);
         if(d>40){dx*=39/d;dy*=39/d;}
-        return new AnalogDesign(mode,233+(int)Math.round(dx),233+(int)Math.round(dy),markers,markerColor,showSeconds,digitalMarkers,hands);
+        return new AnalogDesign(mode,233+(int)Math.round(dx),233+(int)Math.round(dy),markers,markerColor,handMask,showMarkers,markerRadius,markerSize,hands);
     }
-    AnalogDesign markers(int n){return new AnalogDesign(mode,cx,cy,n,markerColor,showSeconds,digitalMarkers,hands);}
-    AnalogDesign markerColor(int n){return new AnalogDesign(mode,cx,cy,markers,n,showSeconds,digitalMarkers,hands);}
-    AnalogDesign seconds(boolean n){return new AnalogDesign(mode,cx,cy,markers,markerColor,n,digitalMarkers,hands);}
-    AnalogDesign digitalMarkers(boolean n){return new AnalogDesign(mode,cx,cy,markers,markerColor,showSeconds,n,hands);}
-    AnalogDesign hand(int i,Hand h){Hand[] copy=hands.clone();copy[i]=h;return new AnalogDesign(mode,cx,cy,markers,markerColor,showSeconds,digitalMarkers,copy);}
+    AnalogDesign markers(int n){return new AnalogDesign(mode,cx,cy,n,markerColor,handMask,showMarkers,markerRadius,markerSize,hands);}
+    AnalogDesign markerColor(int n){return new AnalogDesign(mode,cx,cy,markers,n,handMask,showMarkers,markerRadius,markerSize,hands);}
+    boolean handSelected(int i){return (handMask&(1<<i))!=0;}
+    boolean handVisible(int i){return mode!=DIGITAL&&handSelected(i);}
+    boolean markersVisible(){return showMarkers&&markers!=0;}
+    AnalogDesign handVisible(int i,boolean n){
+        if(i<0||i>=3)throw new IllegalArgumentException("Unknown hand");
+        return new AnalogDesign(mode,cx,cy,markers,markerColor,n?handMask|(1<<i):handMask&~(1<<i),showMarkers,markerRadius,markerSize,hands);
+    }
+    AnalogDesign seconds(boolean n){return handVisible(2,n);}
+    AnalogDesign showMarkers(boolean n){return new AnalogDesign(mode,cx,cy,markers,markerColor,handMask,n,markerRadius,markerSize,hands);}
+    AnalogDesign markerRadius(int n){return new AnalogDesign(mode,cx,cy,markers,markerColor,handMask,showMarkers,n,markerSize,hands);}
+    AnalogDesign markerSize(int n){return new AnalogDesign(mode,cx,cy,markers,markerColor,handMask,showMarkers,markerRadius,n,hands);}
+    AnalogDesign hand(int i,Hand h){Hand[] copy=hands.clone();copy[i]=h;return new AnalogDesign(mode,cx,cy,markers,markerColor,handMask,showMarkers,markerRadius,markerSize,copy);}
 
     // Sprite pixel centers are sampled on a 4x4 grid; color is straight ARGB.
     // Padding keeps all edges transparent and retains the tail below the pivot.

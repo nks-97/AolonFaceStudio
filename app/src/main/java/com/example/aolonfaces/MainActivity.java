@@ -84,7 +84,10 @@ public class MainActivity extends Activity {
     private Button[] modeButtons=new Button[3],handButtons=new Button[3];
     private SeekBar handLength,handWidth,centerX,centerY;
     private Spinner handShape,handColor,markerType,markerColor;
-    private CheckBox secondCheck,digitalMarkersCheck;
+    private CheckBox secondCheck,marksCheck,styleMarksCheck;
+    private final CheckBox[] visibleDigits=new CheckBox[ElementLayout.COUNT],visibleHands=new CheckBox[3];
+    private SeekBar markerRadiusBar,markerSizeBar;
+    private TextView markerInfo;
     private boolean syncingAnalog=false;
     private Bitmap[] handBitmaps=new Bitmap[3];
     private AnalogDesign.Sprite[] handSprites=new AnalogDesign.Sprite[3];
@@ -281,7 +284,7 @@ public class MainActivity extends Activity {
         bg.addView(text("Photos are center-cropped to the watch display.",12,MUTED));
         addAnalogControls(tools[1]);
         addElementControls(tools[2]);
-        LinearLayout styles=tools[3];styles.addView(text("Clock layouts",19,WHITE));
+        LinearLayout styles=tools[3];addMarkerControls(styles);styles.addView(text("Clock layouts",19,WHITE));
         styles.addView(button("Horizontal",()->{if(canEdit())clockPreset(true,100);}));
         styles.addView(button("Stacked",()->{if(canEdit())clockPreset(false,100);}));
         styles.addView(button("Minimal",()->{if(canEdit())clockPreset(true,75);}));
@@ -387,28 +390,31 @@ public class MainActivity extends Activity {
     private void setStatus(String s){status.setText(s);}
     private void openCompanion(){if(transferBusy()||quickPending){setStatus("Upload active. Do not open Aolon until it finishes.");return;}Intent i=getPackageManager().getLaunchIntentForPackage("com.yc.aolon");if(i==null)i=new Intent(Intent.ACTION_VIEW,Uri.parse("https://play.google.com/store/apps/details?id=com.yc.aolon"));try{startActivity(i);}catch(ActivityNotFoundException e){Toast.makeText(this,"Open Aolon manually.",Toast.LENGTH_LONG).show();}}
     private void paintBackground(Canvas c){Paint p=new Paint(3); if(solidColor!=null){c.drawColor(solidColor);return;} if(background!=null){float scale=Math.max(466f/background.getWidth(),466f/background.getHeight());float w=background.getWidth()*scale,h=background.getHeight()*scale;c.drawBitmap(background,null,new RectF((466-w)/2,(466-h)/2,(466+w)/2,(466+h)/2),p);return;}
-        int[][] colors={{0xff090d14,0xff273445},{0xff061b2c,0xff087c88},{0xff200b1d,0xffa43b32}};p.setShader(new RadialGradient(233,165,340,colors[preset][1],colors[preset][0],Shader.TileMode.CLAMP));c.drawRect(0,0,466,466,p);p.setShader(null);if(analog.mode!=AnalogDesign.DIGITAL||analog.digitalMarkers)return;p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2);p.setColor(0x6679e2ca);for(int i=0;i<60;i++){double a=i*Math.PI/30;float r=i%5==0?192:207;c.drawLine(233+(float)Math.sin(a)*r,233+(float)Math.cos(a)*r,233+(float)Math.sin(a)*218,233+(float)Math.cos(a)*218,p);} }
+        int[][] colors={{0xff090d14,0xff273445},{0xff061b2c,0xff087c88},{0xff200b1d,0xffa43b32}};p.setShader(new RadialGradient(233,165,340,colors[preset][1],colors[preset][0],Shader.TileMode.CLAMP));c.drawRect(0,0,466,466,p);p.setShader(null); }
     private Bitmap render(){Bitmap b=Bitmap.createBitmap(466,466,Bitmap.Config.ARGB_8888);
         Canvas c=new Canvas(b);paintBackground(c);paintDialMarkers(c);return b;}
     private void paintDialMarkers(Canvas c){
-        if(analog.markers==0||(analog.mode==AnalogDesign.DIGITAL&&!analog.digitalMarkers))return;
         Paint p=new Paint(3);p.setColor(analog.markerColor);p.setTextAlign(Paint.Align.CENTER);
-        for(int i=0;i<60;i++){
-            double a=i*Math.PI/30;
-            int inner=i%5==0?199:213;
-            p.setStrokeWidth(i%5==0?4:1.5f);
-            c.drawLine(233+(float)Math.sin(a)*inner,233-(float)Math.cos(a)*inner,
-                233+(float)Math.sin(a)*221,233-(float)Math.cos(a)*221,p);
-        }
-        if(analog.markers>=2){
-            String[] roman={"XII","I","II","III","IV","V","VI","VII","VIII","IX","X","XI"};
-            p.setTypeface(Typeface.SERIF);p.setTextSize(analog.markers==3?24:31);
-            for(int i=0;i<12;i++){
-                double a=i*Math.PI/6;
-                c.drawText(analog.markers==3?roman[i]:Integer.toString(i==0?12:i),
-                    233+(float)Math.sin(a)*170,233-(float)Math.cos(a)*170-(p.ascent()+p.descent())/2,p);
+        DialMarks.draw(analog,new DialMarks.Sink(){
+            public void line(float x1,float y1,float x2,float y2,float width){
+                p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(width);c.drawLine(x1,y1,x2,y2,p);
             }
-        }
+            public void dot(float x,float y,float radius){
+                p.setStyle(Paint.Style.FILL);c.drawCircle(x,y,radius,p);
+            }
+            public void polygon(float[] xy){
+                p.setStyle(Paint.Style.FILL);Path path=new Path();path.moveTo(xy[0],xy[1]);
+                for(int i=2;i<xy.length;i+=2)path.lineTo(xy[i],xy[i+1]);
+                path.close();c.drawPath(path,p);
+            }
+            public void ring(float radius,float width){
+                p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(width);c.drawCircle(233,233,radius,p);
+            }
+            public void label(String value,float x,float y,float size,boolean serif){
+                p.setStyle(Paint.Style.FILL);p.setTypeface(serif?Typeface.SERIF:Typeface.DEFAULT);
+                p.setTextSize(size);c.drawText(value,x,y-(p.ascent()+p.descent())/2,p);
+            }
+        });
     }
     private void refreshHandSprites(){
         for(int i=0;i<3;i++){
@@ -423,13 +429,13 @@ public class MainActivity extends Activity {
         if(analog.mode==AnalogDesign.DIGITAL)return;
         if(handBitmaps[0]==null)refreshHandSprites();
         Calendar time=Calendar.getInstance();Paint p=new Paint(3);
-        for(int i=0;i<(analog.showSeconds?3:2);i++){
+        for(int i=0;i<3;i++){
+            if(!analog.handVisible(i))continue;
             AnalogDesign.Sprite sprite=handSprites[i];
             c.save();c.translate(analog.cx,analog.cy);
             c.rotate(AnalogDesign.angle(i,time.get(Calendar.HOUR_OF_DAY),time.get(Calendar.MINUTE),time.get(Calendar.SECOND)));
             c.drawBitmap(handBitmaps[i],-sprite.pivotX,-sprite.pivotY,p);c.restore();
         }
-        p.setColor(analog.hand(1).color);c.drawCircle(analog.cx,analog.cy,5,p);
     }
     private class FaceView extends View {
         final Paint p=new Paint(3);
@@ -463,7 +469,7 @@ public class MainActivity extends Activity {
                         drawCentered(c,values[i],e.x,e.y,p);
                     }
                 }
-                if(analog.mode==AnalogDesign.DIGITAL||(toolIndex==2&&!(analog.mode==AnalogDesign.ANALOG&&selectedElement<2))){
+                if(toolIndex==2&&!elements[selectedElement].hidden&&!(analog.mode==AnalogDesign.ANALOG&&selectedElement<2)){
                 ElementLayout.Element e=elements[selectedElement];
                 int hw=ElementLayout.halfWidth(selectedElement,e),hh=ElementLayout.halfHeight(selectedElement,e);
                 p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.5f);
@@ -494,7 +500,7 @@ public class MainActivity extends Activity {
                     int best=-1;double distance=Double.POSITIVE_INFINITY;
                     for(int i=0;i<ElementLayout.COUNT;i++){
                         ElementLayout.Element e=elements[i];
-                        if((e.hidden&&i!=selectedElement)||(analog.mode==AnalogDesign.ANALOG&&i<2))continue;
+                        if(e.hidden||(analog.mode==AnalogDesign.ANALOG&&i<2))continue;
                         if(Math.abs(x-e.x)>ElementLayout.halfWidth(i,e)+10||
                             Math.abs(y-e.y)>ElementLayout.halfHeight(i,e)+10)continue;
                         double d=Math.hypot(x-e.x,y-e.y);
@@ -544,7 +550,7 @@ public class MainActivity extends Activity {
     }
     private void selectElement(int i){selectedElement=i;syncElementControls();}
     private void changeElement(ElementLayout.Element e){
-        if(transferBusy()){syncElementControls();return;}
+        if(!canEdit()||(analog.mode==AnalogDesign.ANALOG&&selectedElement<2)){syncElementControls();return;}
         e=ElementLayout.clamp(selectedElement,e);
         ElementLayout.Element old=elements[selectedElement];
         if(old.x!=e.x||old.y!=e.y||old.scale!=e.scale||old.rgb!=e.rgb||old.hidden!=e.hidden){
@@ -556,16 +562,37 @@ public class MainActivity extends Activity {
         face.invalidate();
         if(elementInfo==null||elementXBar==null||elementYBar==null||elementScaleBar==null||elementHidden==null)return;
         syncingControls=true;
+        if(analog.mode==AnalogDesign.ANALOG&&selectedElement<2)selectedElement=ElementLayout.DATE;
         ElementLayout.Element e=elements[selectedElement];
         elementXBar.setProgress(e.x);elementYBar.setProgress(e.y);elementScaleBar.setProgress(e.scale-75);
         elementHidden.setChecked(e.hidden);
-        for(int i=0;i<elementButtons.length;i++)if(elementButtons[i]!=null)
+        elementHidden.setEnabled(!(analog.mode==AnalogDesign.ANALOG&&selectedElement<2));
+        syncVisibility();
+        for(int i=0;i<elementButtons.length;i++)if(elementButtons[i]!=null){
+            elementButtons[i].setEnabled(analog.mode!=AnalogDesign.ANALOG||i>=2);
             elementButtons[i].setTextColor(i==selectedElement?MINT:WHITE);
+        }
         boolean fits=ElementLayout.fitsCircle(selectedElement,e);
         elementInfo.setText(ElementLayout.NAMES[selectedElement]+" • X "+e.x+", Y "+e.y+" • "+e.scale+"% • "+(e.rgb==ElementLayout.ORIGINAL?"Original color":String.format(Locale.US,"#%06X",elementPreviewColor(selectedElement,e)&0xffffff))+
             (e.hidden?" • Hidden":"")+(fits||e.hidden?"":"\nMay be clipped by the circular display."));
         elementInfo.setTextColor(fits||e.hidden?MUTED:0xffffa060);
         syncingControls=false;
+    }
+    private void syncVisibility(){
+        boolean before=syncingControls;syncingControls=true;
+        try{
+            for(int i=0;i<visibleDigits.length;i++)if(visibleDigits[i]!=null){
+                boolean available=analog.mode!=AnalogDesign.ANALOG||i>=2;
+                visibleDigits[i].setEnabled(available);
+                visibleDigits[i].setChecked(available&&!elements[i].hidden);
+            }
+            for(int i=0;i<visibleHands.length;i++)if(visibleHands[i]!=null){
+                visibleHands[i].setEnabled(analog.mode!=AnalogDesign.DIGITAL);
+                visibleHands[i].setChecked(analog.handVisible(i));
+            }
+            if(marksCheck!=null)marksCheck.setChecked(analog.markersVisible());
+            if(styleMarksCheck!=null)styleMarksCheck.setChecked(analog.markersVisible());
+        }finally{syncingControls=before;}
     }
     private SeekBar elementSlider(LinearLayout root,String title,int max,java.util.function.IntConsumer action){
         root.addView(text(title,14,WHITE));SeekBar bar=new SeekBar(this);bar.setMax(max);root.addView(bar);
@@ -578,6 +605,41 @@ public class MainActivity extends Activity {
         });return bar;
     }
     private void addElementControls(LinearLayout root){
+        root.addView(text("Visible on watch",19,WHITE));
+        root.addView(text("Tick only what you want. Unchecked items are hidden on the uploaded face. Clock mode controls which time elements are available.",13,MUTED));
+        String[] names={"Digital hour","Digital minute","Date (month/day)","Weekday","Steps"};
+        for(int i=0;i<ElementLayout.COUNT;i++){
+            final int n=i;CheckBox check=new CheckBox(this);check.setText(names[i]);check.setTextColor(WHITE);
+            visibleDigits[i]=check;root.addView(check);
+            check.setOnCheckedChangeListener((v,b)->{
+                if(syncingControls||syncingAnalog)return;
+                if(!canEdit()||(analog.mode==AnalogDesign.ANALOG&&n<2)){syncElementControls();return;}
+                if(elements[n].hidden==b){elements[n]=elements[n].visibility(!b);invalidateGeneratedDesign();}
+                syncElementControls();
+            });
+        }
+        for(int i=0;i<3;i++){
+            final int n=i;CheckBox check=new CheckBox(this);check.setText("Analog "+AnalogDesign.HANDS[i].toLowerCase(Locale.US)+" hand");check.setTextColor(WHITE);
+            visibleHands[i]=check;root.addView(check);
+            check.setOnCheckedChangeListener((v,b)->{
+                if(!syncingControls&&!syncingAnalog&&analog.mode!=AnalogDesign.DIGITAL&&b!=analog.handSelected(n))analogChanged(analog.handVisible(n,b));
+            });
+        }
+        marksCheck=new CheckBox(this);marksCheck.setText("Dial marks");marksCheck.setTextColor(WHITE);root.addView(marksCheck);
+        marksCheck.setOnCheckedChangeListener((v,b)->{
+            if(syncingControls||syncingAnalog)return;
+            AnalogDesign next=analog.showMarkers(b);
+            if(b&&next.markers==0)next=next.markers(1);
+            analogChanged(next);
+        });
+        root.addView(button("Dial mark styles",()->showTool(3)));
+        root.addView(button("Hide all optional elements",()->{
+            if(!canEdit())return;
+            for(int i=0;i<elements.length;i++)elements[i]=elements[i].visibility(true);
+            AnalogDesign next=analog.showMarkers(false);
+            for(int i=0;i<3;i++)next=next.handVisible(i,false);
+            analogChanged(next);syncElementControls();
+        }));
         root.addView(text("Edit element",19,WHITE));
         root.addView(text("Select an element to move, resize, recolor or hide.",13,MUTED));
         for(int start=0;start<ElementLayout.COUNT;start+=3){
@@ -602,12 +664,12 @@ public class MainActivity extends Activity {
                 line.addView(b,new LinearLayout.LayoutParams(0,-2,1));
             }
         }
-        elementHidden=new CheckBox(this);elementHidden.setText("Hide selected element (experimental)");
+        elementHidden=new CheckBox(this);elementHidden.setText("Hide selected element");
         elementHidden.setTextColor(WHITE);root.addView(elementHidden);
         elementHidden.setOnCheckedChangeListener((v,b)->{if(!syncingControls)changeElement(elements[selectedElement].visibility(b));});
         root.addView(button("Reset selected element",()->changeElement(ElementLayout.defaults()[selectedElement])));
         root.addView(button("Reset all elements",()->{
-            if(transferBusy())return;
+            if(!canEdit())return;
             elements=ElementLayout.defaults();invalidateGeneratedDesign();syncElementControls();
         }));
         syncElementControls();
@@ -621,14 +683,15 @@ public class MainActivity extends Activity {
     }
     private void clockPreset(boolean horizontal,int scale){
         if(transferBusy())return;
-        elements[0]=ElementLayout.clamp(0,elements[0].size(scale).position(horizontal?176:233,horizontal?154:150).visibility(false));
-        elements[1]=ElementLayout.clamp(1,elements[1].size(scale).position(horizontal?290:233,horizontal?154:230).visibility(false));
+        elements[0]=ElementLayout.clamp(0,elements[0].size(scale).position(horizontal?176:233,horizontal?154:150));
+        elements[1]=ElementLayout.clamp(1,elements[1].size(scale).position(horizontal?290:233,horizontal?154:230));
         invalidateGeneratedDesign();syncElementControls();
     }
     private void analogChanged(AnalogDesign design){
         if(!canEdit()){syncAnalogControls();return;}
         analog=design;
-        invalidateGeneratedDesign();syncAnalogControls();
+        if(analog.mode==AnalogDesign.ANALOG&&selectedElement<2)selectedElement=ElementLayout.DATE;
+        invalidateGeneratedDesign();syncAnalogControls();syncElementControls();
         if(status!=null)setStatus(analog.mode==AnalogDesign.DIGITAL?"Digital design ready. Upload with one tap.":
             "Analog design ready. Experimental watch upload available.");
     }
@@ -668,13 +731,7 @@ public class MainActivity extends Activity {
         }
         root.addView(text("Analog and Hybrid uploads are experimental. Start with default hands and keep a known working dial for recovery.",13,MUTED));
         digitalFontPanel=column();root.addView(digitalFontPanel);addFontControls(digitalFontPanel);
-        root.addView(text("Dial markers",17,WHITE));
-        String[] colors={"White","Gold","Mint","Coral","Blue","Black"};
-        markerType=analogSpinner(root,"Marker style",AnalogDesign.MARKERS,n->{if(n!=analog.markers)analogChanged(analog.markers(n));});
-        markerColor=analogSpinner(root,"Marker color",colors,n->{if(AnalogDesign.COLORS[n]!=analog.markerColor)analogChanged(analog.markerColor(AnalogDesign.COLORS[n]));});
-        digitalMarkersCheck=new CheckBox(this);digitalMarkersCheck.setText("Include markers in digital uploads");
-        digitalMarkersCheck.setTextColor(WHITE);root.addView(digitalMarkersCheck);
-        digitalMarkersCheck.setOnCheckedChangeListener((v,b)->{if(!syncingAnalog&&b!=analog.digitalMarkers)analogChanged(analog.digitalMarkers(b));});
+        String[] colors={"White","Gold","Mint","Coral","Blue","Black","Silver","Red","Amber","Purple","Turquoise","Lime"};
         analogPanel=column();root.addView(analogPanel);
         analogPanel.addView(text("Analog hands",19,WHITE));
         LinearLayout handRow=new LinearLayout(this);analogPanel.addView(handRow);
@@ -689,9 +746,13 @@ public class MainActivity extends Activity {
         handColor=analogSpinner(analogPanel,"Hand color",colors,n->{if(AnalogDesign.COLORS[n]!=analog.hand(selectedHand).color)analogChanged(analog.hand(selectedHand,analog.hand(selectedHand).color(AnalogDesign.COLORS[n])));});
         centerX=analogSlider(analogPanel,"Pivot X",80,v->analogChanged(analog.center(v+193,analog.cy)));
         centerY=analogSlider(analogPanel,"Pivot Y",80,v->analogChanged(analog.center(analog.cx,v+193)));
-        secondCheck=new CheckBox(this);secondCheck.setText("Show second hand");secondCheck.setTextColor(WHITE);analogPanel.addView(secondCheck);
-        secondCheck.setOnCheckedChangeListener((v,b)->{if(!syncingAnalog&&b!=analog.showSeconds)analogChanged(analog.seconds(b));});
-        analogPanel.addView(button("Reset analog controls",()->analogChanged(AnalogDesign.defaults().mode(analog.mode))));
+        secondCheck=new CheckBox(this);secondCheck.setText("Show selected hand");secondCheck.setTextColor(WHITE);analogPanel.addView(secondCheck);
+        secondCheck.setOnCheckedChangeListener((v,b)->{if(!syncingAnalog&&b!=analog.handSelected(selectedHand))analogChanged(analog.handVisible(selectedHand,b));});
+        analogPanel.addView(button("Reset analog hands",()->{
+            AnalogDesign defaults=AnalogDesign.defaults(),next=analog.center(233,233);
+            for(int i=0;i<3;i++)next=next.hand(i,defaults.hand(i));
+            analogChanged(next);
+        }));
         analogPanel.addView(button("Export hand assets (ZIP)",()->{
             if(!canEdit())return;
             Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.setType("application/zip");
@@ -699,6 +760,29 @@ public class MainActivity extends Activity {
             startActivityForResult(intent,EXPORT_HANDS);
         }));
         analogPanel.addView(text("Exports transparent PNG hands and pivot metadata for development. This ZIP is not a watch face BIN.",13,MUTED));
+        syncAnalogControls();
+    }
+    private void addMarkerControls(LinearLayout root){
+        root.addView(text("Dial marks",19,WHITE));
+        root.addView(text("Choose a style, color, ring radius and mark size. These are drawn on your photo, solid color or gradient and included in the generated BIN.",13,MUTED));
+        styleMarksCheck=new CheckBox(this);styleMarksCheck.setText("Show dial marks");styleMarksCheck.setTextColor(WHITE);root.addView(styleMarksCheck);
+        styleMarksCheck.setOnCheckedChangeListener((v,b)->{
+            if(syncingControls||syncingAnalog)return;
+            AnalogDesign next=analog.showMarkers(b);
+            if(b&&next.markers==0)next=next.markers(1);
+            analogChanged(next);
+        });
+        markerType=analogSpinner(root,"Mark style",AnalogDesign.MARKERS,n->{
+            if(n!=analog.markers)analogChanged(analog.markers(n).showMarkers(n!=0));
+        });
+        markerColor=analogSpinner(root,"Mark color",new String[]{"White","Gold","Mint","Coral","Blue","Black","Silver","Red","Amber","Purple","Turquoise","Lime"},n->{
+            if(AnalogDesign.COLORS[n]!=analog.markerColor)analogChanged(analog.markerColor(AnalogDesign.COLORS[n]));
+        });
+        markerRadiusBar=analogSlider(root,"Ring radius",AnalogDesign.MARKER_MAX_RADIUS-AnalogDesign.MARKER_MIN_RADIUS,
+            v->analogChanged(analog.markerRadius(v+AnalogDesign.MARKER_MIN_RADIUS)));
+        markerSizeBar=analogSlider(root,"Mark size",AnalogDesign.MARKER_MAX_SIZE-AnalogDesign.MARKER_MIN_SIZE,
+            v->analogChanged(analog.markerSize(v+AnalogDesign.MARKER_MIN_SIZE)));
+        markerInfo=text("",13,MUTED);root.addView(markerInfo);
         syncAnalogControls();
     }
     private void syncAnalogControls(){
@@ -713,16 +797,19 @@ public class MainActivity extends Activity {
             }
             analogPanel.setVisibility(analog.mode==AnalogDesign.DIGITAL?View.GONE:View.VISIBLE);
             digitalFontPanel.setVisibility(analog.mode==AnalogDesign.ANALOG?View.GONE:View.VISIBLE);
-            digitalMarkersCheck.setVisibility(analog.mode==AnalogDesign.DIGITAL?View.VISIBLE:View.GONE);
-            digitalMarkersCheck.setChecked(analog.digitalMarkers);
-            markerType.setSelection(analog.markers);markerColor.setSelection(colorIndex(analog.markerColor));
+            if(markerType!=null)markerType.setSelection(analog.markers);
+            if(markerColor!=null)markerColor.setSelection(colorIndex(analog.markerColor));
+            if(markerRadiusBar!=null)markerRadiusBar.setProgress(analog.markerRadius-AnalogDesign.MARKER_MIN_RADIUS);
+            if(markerSizeBar!=null)markerSizeBar.setProgress(analog.markerSize-AnalogDesign.MARKER_MIN_SIZE);
+            if(markerInfo!=null)markerInfo.setText((analog.markersVisible()?"Visible":"Hidden")+" • Radius "+analog.markerRadius+" px • Size "+analog.markerSize+"%");
+            syncVisibility();
             AnalogDesign.Hand h=analog.hand(selectedHand);
             handLength.setMax(AnalogDesign.LENGTH_MAX[selectedHand]-AnalogDesign.LENGTH_MIN[selectedHand]);
             handLength.setProgress(h.length-AnalogDesign.LENGTH_MIN[selectedHand]);
             handWidth.setMax(AnalogDesign.WIDTH_MAX[selectedHand]-2);handWidth.setProgress(h.width-2);
             handShape.setSelection(h.shape);handColor.setSelection(colorIndex(h.color));
             centerX.setProgress(analog.cx-193);centerY.setProgress(analog.cy-193);
-            secondCheck.setChecked(analog.showSeconds);
+            secondCheck.setChecked(analog.handSelected(selectedHand));
             analogInfo.setText(AnalogDesign.HANDS[selectedHand]+" • "+h.length+" px length • "+h.width+" px width • Pivot "+analog.cx+", "+analog.cy);
             modeInfo.setText("466 × 466  •  "+AnalogDesign.MODES[analog.mode]+
                 (analog.mode==AnalogDesign.DIGITAL?"  •  Native compiler":"  •  Experimental"));
@@ -734,7 +821,7 @@ public class MainActivity extends Activity {
         AnalogDesign design=analog;
         StringBuilder metadata=new StringBuilder("{\"screenWidth\":466,\"screenHeight\":466,\"centerX\":")
             .append(design.cx).append(",\"centerY\":").append(design.cy)
-            .append(",\"showSeconds\":").append(design.showSeconds).append(",\"hands\":[");
+            .append(",\"showSeconds\":").append(design.showSeconds).append(",\"handMask\":").append(design.handMask).append(",\"hands\":[");
         try(OutputStream raw=getContentResolver().openOutputStream(uri)){
             if(raw==null)throw new IOException("Cannot open output");
             try(java.util.zip.ZipOutputStream zip=new java.util.zip.ZipOutputStream(raw)){
@@ -1249,7 +1336,9 @@ public class MainActivity extends Activity {
             byte[][] masks=new byte[NativeDial.MASKS][];
             for(int i=0;i<masks.length;i++){
                 Typeface tf=i<2&&clockTypeface!=null?clockTypeface:Typeface.create("sans-serif",Typeface.BOLD);
-                masks[i]=renderNativeFrames(tf,NativeDial.width(i,settings),NativeDial.height(i,settings),NativeDial.frames(i));
+                int w=NativeDial.width(i,settings),h=NativeDial.height(i,settings);
+                String[] frames=NativeDial.frames(i);
+                masks[i]=settings[NativeDial.group(i)].hidden?new byte[w*h*frames.length]:renderNativeFrames(tf,w,h,frames);
             }
             byte[] generated=AnalogDial.make(pixels,settings,masks,analog);
             generatedDigest=NativeDial.digest(generated);generatedLayout=settings;
