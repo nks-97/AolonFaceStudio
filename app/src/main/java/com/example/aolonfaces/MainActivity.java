@@ -65,7 +65,7 @@ public class MainActivity extends Activity {
     };
     private boolean scanning=false; private FaceView face; private Bitmap background; private TextView status, reportView;
     private ArrayAdapter<String> deviceRows; private int preset=0; private boolean sample=true;
-    private static final int PHOTO=10, SAVE=11, BT_PERMS=12, BT_ON=13, BIN=14, SELECT_DIAL=15, SAVE_CUSTOM=16, PICK_FONT=17;
+    private static final int PHOTO=10, SAVE=11, BT_PERMS=12, BT_ON=13, BIN=14, SELECT_DIAL=15, SAVE_CUSTOM=16, PICK_FONT=17, EXPORT_HANDS=18;
     private final Runnable scanTimeout=()->stopScan(quickPending?"Select your GTR 3 below, or cancel and retry.":"Scan finished. Select your watch below.");
     private final Runnable gattTimeout=()->{ closeGatt(); setStatus("Connection timed out. Try closing the companion app first."); };
     private LinearLayout[] pages=new LinearLayout[4], tools=new LinearLayout[4];
@@ -77,15 +77,26 @@ public class MainActivity extends Activity {
     private int pageIndex=1, toolIndex=0, designSerial=1;
     private Integer solidColor=null;
     private String designName="Untitled design";
+    private AnalogDesign analog=AnalogDesign.defaults();
+    private int selectedHand=0;
+    private TextView modeInfo,analogInfo;
+    private LinearLayout analogPanel,digitalFontPanel;
+    private Button[] modeButtons=new Button[3],handButtons=new Button[3];
+    private SeekBar handLength,handWidth,centerX,centerY;
+    private Spinner handShape,handColor,markerType,markerColor;
+    private CheckBox secondCheck,digitalMarkersCheck;
+    private boolean syncingAnalog=false;
+    private Bitmap[] handBitmaps=new Bitmap[3];
+    private AnalogDesign.Sprite[] handSprites=new AnalogDesign.Sprite[3];
     private final ArrayList<DesignSnapshot> sessionDesigns=new ArrayList<>();
     // In-memory snapshots only. Full persistent gallery is a later milestone.
     private static final class DesignSnapshot {
         final String name,fontName; final Bitmap photo; final int preset; final Integer solid;
-        final ElementLayout.Element[] elements; final Typeface typeface; final boolean preview;
+        final ElementLayout.Element[] elements; final Typeface typeface; final boolean preview; final AnalogDesign analog;
         DesignSnapshot(String name,Bitmap photo,int preset,Integer solid,ElementLayout.Element[] elements,
-                       Typeface typeface,String fontName,boolean preview){
+                       Typeface typeface,String fontName,boolean preview,AnalogDesign analog){
             this.name=name;this.photo=photo;this.preset=preset;this.solid=solid;
-            this.elements=elements.clone();this.typeface=typeface;this.fontName=fontName;this.preview=preview;
+            this.elements=elements.clone();this.typeface=typeface;this.fontName=fontName;this.preview=preview;this.analog=analog;
         }
     }
     private CheckBox previewCheck;
@@ -227,7 +238,7 @@ public class MainActivity extends Activity {
         designTitle=text(designName,17,WHITE);nameRow.addView(designTitle,new LinearLayout.LayoutParams(0,-2,1));
         nameRow.addView(compactButton("Save",this::saveDesign),new LinearLayout.LayoutParams(dp(64),dp(44)));
         root.addView(nameRow);
-        root.addView(text("466 × 466  •  Digital  •  Native compiler",12,MUTED));
+        modeInfo=text("466 × 466  •  Digital  •  Native compiler",12,MUTED);root.addView(modeInfo);
         face=new FaceView();face.setBackground(rounded(0xff090c10,16));
         int previewHeight=Math.min(290,Math.max(210,(int)(getResources().getDisplayMetrics().heightPixels/
                 getResources().getDisplayMetrics().density/3)));
@@ -268,13 +279,13 @@ public class MainActivity extends Activity {
             }
         }
         bg.addView(text("Photos are center-cropped to the watch display.",12,MUTED));
-        addFontControls(tools[1]);
+        addAnalogControls(tools[1]);
         addElementControls(tools[2]);
         LinearLayout styles=tools[3];styles.addView(text("Clock layouts",19,WHITE));
         styles.addView(button("Horizontal",()->{if(canEdit())clockPreset(true,100);}));
         styles.addView(button("Stacked",()->{if(canEdit())clockPreset(false,100);}));
         styles.addView(button("Minimal",()->{if(canEdit())clockPreset(true,75);}));
-        styles.addView(text("Each layout keeps the clock live. Adjust individual colors, size and position in Elements.",13,MUTED));
+        styles.addView(text("Digital layouts keep the clock live on the watch. Analog/Hybrid designs are preview-only. Adjust digital elements in Elements.",13,MUTED));
         previewCheck=new CheckBox(this);previewCheck.setText("Show live-element preview");
         previewCheck.setTextColor(WHITE);previewCheck.setChecked(sample);
         previewCheck.setOnCheckedChangeListener((v,b)->{sample=b;face.invalidate();});styles.addView(previewCheck);
@@ -292,7 +303,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Cancel",null).setPositiveButton("New design",(d,w)->{
                     if(!canEdit())return;
                     background=null;solidColor=null;preset=0;elements=ElementLayout.defaults();
-                    selectedElement=0;clockTypeface=null;clockFontName="Classic";sample=true;
+                    selectedElement=0;clockTypeface=null;clockFontName="Classic";sample=true;analog=AnalogDesign.defaults();
                     designName="Untitled design";restoreEditorState();showPage(1);showTool(0);
                 }).show();
         }));
@@ -311,27 +322,28 @@ public class MainActivity extends Activity {
                 if(n.isEmpty())n="Design "+designSerial;
                 if(n.length()>60)n=n.substring(0,60);
                 designSerial++;
-                sessionDesigns.add(new DesignSnapshot(n,background,preset,solidColor,elements,clockTypeface,clockFontName,sample));
+                sessionDesigns.add(new DesignSnapshot(n,background,preset,solidColor,elements,clockTypeface,clockFontName,sample,analog));
                 designName=n;designTitle.setText(n);setStatus("Design saved in session gallery.");
             }).show();
     }
     private void restoreEditorState(){
         invalidateGeneratedDesign();designTitle.setText(designName);
         fontInfo.setText("Clock font: "+clockFontName);
-        previewCheck.setChecked(sample);syncElementControls();
+        previewCheck.setChecked(sample);syncElementControls();syncAnalogControls();
+        if(status!=null)setStatus(analog.mode==AnalogDesign.DIGITAL?"Digital design ready.":"Analog/Hybrid preview only.");
     }
     private void refreshGallery(){
         galleryItems.removeAllViews();
         if(sessionDesigns.isEmpty()){galleryItems.addView(text("No saved designs. Use Save in Designer to create a session copy.",14,MUTED));return;}
         for(DesignSnapshot design:new ArrayList<>(sessionDesigns)){
             LinearLayout card=panel(galleryItems);card.addView(text(design.name,17,WHITE));
-            card.addView(text(design.fontName+"  •  466 × 466",12,MUTED));
+            card.addView(text(design.fontName+"  •  "+AnalogDesign.MODES[design.analog.mode]+"  •  466 × 466",12,MUTED));
             LinearLayout row=new LinearLayout(this);card.addView(row);
             row.addView(button("Open",()->{
                 if(!canEdit())return;
                 background=design.photo;preset=design.preset;solidColor=design.solid;
                 elements=design.elements.clone();clockTypeface=design.typeface;clockFontName=design.fontName;
-                sample=design.preview;selectedElement=0;designName=design.name;
+                sample=design.preview;selectedElement=0;designName=design.name;analog=design.analog;
                 restoreEditorState();showPage(1);
             }),new LinearLayout.LayoutParams(0,-2,1));
             row.addView(button("Delete",()->{
@@ -359,7 +371,7 @@ public class MainActivity extends Activity {
     private LinearLayout buildSettings(LinearLayout root){
         LinearLayout general=panel(root);general.addView(text("Face Studio v0.9.3",20,WHITE));
         general.addView(text("Standalone digital compiler",14,MINT));
-        general.addView(text("No original BIN is required. One-click upload is enabled. Analog clock generation is not yet available.",14,MUTED));
+        general.addView(text("No original BIN is required. Digital one-click upload is enabled. Analog and Hybrid are live design previews; their watch-side rotation metadata is not yet verified.",14,MUTED));
         LinearLayout advanced=panel(root);advanced.setVisibility(View.GONE);
         // Put the toggle before its panel.
         Button toggle=button("Advanced diagnostics",()->advanced.setVisibility(advanced.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
@@ -375,8 +387,50 @@ public class MainActivity extends Activity {
     private void setStatus(String s){status.setText(s);}
     private void openCompanion(){if(transferBusy()||quickPending){setStatus("Upload active. Do not open Aolon until it finishes.");return;}Intent i=getPackageManager().getLaunchIntentForPackage("com.yc.aolon");if(i==null)i=new Intent(Intent.ACTION_VIEW,Uri.parse("https://play.google.com/store/apps/details?id=com.yc.aolon"));try{startActivity(i);}catch(ActivityNotFoundException e){Toast.makeText(this,"Open Aolon manually.",Toast.LENGTH_LONG).show();}}
     private void paintBackground(Canvas c){Paint p=new Paint(3); if(solidColor!=null){c.drawColor(solidColor);return;} if(background!=null){float scale=Math.max(466f/background.getWidth(),466f/background.getHeight());float w=background.getWidth()*scale,h=background.getHeight()*scale;c.drawBitmap(background,null,new RectF((466-w)/2,(466-h)/2,(466+w)/2,(466+h)/2),p);return;}
-        int[][] colors={{0xff090d14,0xff273445},{0xff061b2c,0xff087c88},{0xff200b1d,0xffa43b32}};p.setShader(new RadialGradient(233,165,340,colors[preset][1],colors[preset][0],Shader.TileMode.CLAMP));c.drawRect(0,0,466,466,p);p.setShader(null);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2);p.setColor(0x6679e2ca);for(int i=0;i<60;i++){double a=i*Math.PI/30;float r=i%5==0?192:207;c.drawLine(233+(float)Math.sin(a)*r,233+(float)Math.cos(a)*r,233+(float)Math.sin(a)*218,233+(float)Math.cos(a)*218,p);} }
-    private Bitmap render(){Bitmap b=Bitmap.createBitmap(466,466,Bitmap.Config.ARGB_8888);paintBackground(new Canvas(b));return b;}
+        int[][] colors={{0xff090d14,0xff273445},{0xff061b2c,0xff087c88},{0xff200b1d,0xffa43b32}};p.setShader(new RadialGradient(233,165,340,colors[preset][1],colors[preset][0],Shader.TileMode.CLAMP));c.drawRect(0,0,466,466,p);p.setShader(null);if(analog.mode!=AnalogDesign.DIGITAL||analog.digitalMarkers)return;p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2);p.setColor(0x6679e2ca);for(int i=0;i<60;i++){double a=i*Math.PI/30;float r=i%5==0?192:207;c.drawLine(233+(float)Math.sin(a)*r,233+(float)Math.cos(a)*r,233+(float)Math.sin(a)*218,233+(float)Math.cos(a)*218,p);} }
+    private Bitmap render(){Bitmap b=Bitmap.createBitmap(466,466,Bitmap.Config.ARGB_8888);
+        Canvas c=new Canvas(b);paintBackground(c);paintDialMarkers(c);return b;}
+    private void paintDialMarkers(Canvas c){
+        if(analog.markers==0||(analog.mode==AnalogDesign.DIGITAL&&!analog.digitalMarkers))return;
+        Paint p=new Paint(3);p.setColor(analog.markerColor);p.setTextAlign(Paint.Align.CENTER);
+        for(int i=0;i<60;i++){
+            double a=i*Math.PI/30;
+            int inner=i%5==0?199:213;
+            p.setStrokeWidth(i%5==0?4:1.5f);
+            c.drawLine(233+(float)Math.sin(a)*inner,233-(float)Math.cos(a)*inner,
+                233+(float)Math.sin(a)*221,233-(float)Math.cos(a)*221,p);
+        }
+        if(analog.markers>=2){
+            String[] roman={"XII","I","II","III","IV","V","VI","VII","VIII","IX","X","XI"};
+            p.setTypeface(Typeface.SERIF);p.setTextSize(analog.markers==3?24:31);
+            for(int i=0;i<12;i++){
+                double a=i*Math.PI/6;
+                c.drawText(analog.markers==3?roman[i]:Integer.toString(i==0?12:i),
+                    233+(float)Math.sin(a)*170,233-(float)Math.cos(a)*170-(p.ascent()+p.descent())/2,p);
+            }
+        }
+    }
+    private void refreshHandSprites(){
+        for(int i=0;i<3;i++){
+            AnalogDesign.Sprite sprite=AnalogDesign.rasterize(analog.hand(i));
+            if(handBitmaps[i]!=null)handBitmaps[i].recycle();
+            handSprites[i]=sprite;
+            handBitmaps[i]=Bitmap.createBitmap(sprite.pixels,sprite.width,sprite.height,Bitmap.Config.ARGB_8888);
+            handBitmaps[i].setDensity(Bitmap.DENSITY_NONE);
+        }
+    }
+    private void paintHands(Canvas c){
+        if(analog.mode==AnalogDesign.DIGITAL)return;
+        if(handBitmaps[0]==null)refreshHandSprites();
+        Calendar time=Calendar.getInstance();Paint p=new Paint(3);
+        for(int i=0;i<(analog.showSeconds?3:2);i++){
+            AnalogDesign.Sprite sprite=handSprites[i];
+            c.save();c.translate(analog.cx,analog.cy);
+            c.rotate(AnalogDesign.angle(i,time.get(Calendar.HOUR_OF_DAY),time.get(Calendar.MINUTE),time.get(Calendar.SECOND)));
+            c.drawBitmap(handBitmaps[i],-sprite.pivotX,-sprite.pivotY,p);c.restore();
+        }
+        p.setColor(analog.hand(1).color);c.drawCircle(analog.cx,analog.cy,5,p);
+    }
     private class FaceView extends View {
         final Paint p=new Paint(3);
         boolean dragging=false;
@@ -388,12 +442,12 @@ public class MainActivity extends Activity {
             float size=displaySize();if(size<=0)return;
             c.save();c.translate((getWidth()-size)/2,(getHeight()-size)/2);c.scale(size/466,size/466);
             Path clip=new Path();clip.addCircle(233,233,231,Path.Direction.CW);c.clipPath(clip);
-            paintBackground(c);
+            paintBackground(c);paintDialMarkers(c);
             if(sample){
                 p.setTypeface(Typeface.create("sans-serif-bold",Typeface.NORMAL));p.setTextAlign(Paint.Align.CENTER);
                 for(int i=0;i<ElementLayout.COUNT;i++){
                     ElementLayout.Element e=elements[i];
-                    if(e.hidden)continue;
+                    if(e.hidden||(analog.mode==AnalogDesign.ANALOG&&i<2))continue;
                     p.setTypeface(i<2&&clockTypeface!=null?clockTypeface:Typeface.create("sans-serif-bold",Typeface.NORMAL));
                     p.setColor(elementPreviewColor(i,e));
                     p.setTextSize((i==ElementLayout.HOUR||i==ElementLayout.MINUTE?66f:24f)*e.scale/100f);
@@ -402,9 +456,14 @@ public class MainActivity extends Activity {
                         drawCentered(c,"12",e.x-sep,e.y,p);drawCentered(c,"26",e.x+sep,e.y,p);
                     }else{
                         String[] values={"10","08","","SAT","0"};
+                        if(analog.mode==AnalogDesign.HYBRID&&i<2){
+                            Calendar now=Calendar.getInstance();
+                            values[i]=String.format(Locale.US,"%02d",now.get(i==0?Calendar.HOUR_OF_DAY:Calendar.MINUTE));
+                        }
                         drawCentered(c,values[i],e.x,e.y,p);
                     }
                 }
+                if(analog.mode==AnalogDesign.DIGITAL||(toolIndex==2&&!(analog.mode==AnalogDesign.ANALOG&&selectedElement<2))){
                 ElementLayout.Element e=elements[selectedElement];
                 int hw=ElementLayout.halfWidth(selectedElement,e),hh=ElementLayout.halfHeight(selectedElement,e);
                 p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.5f);
@@ -413,6 +472,9 @@ public class MainActivity extends Activity {
                 p.setPathEffect(new DashPathEffect(new float[]{6,4},0));
                 c.drawRect(e.x-hw,e.y-hh,e.x+hw,e.y+hh,p);
                 p.setPathEffect(null);p.setStyle(Paint.Style.FILL);
+                }
+                paintHands(c);
+                if(analog.mode!=AnalogDesign.DIGITAL)postInvalidateDelayed(1000);
             }
             c.restore();
         }
@@ -432,7 +494,7 @@ public class MainActivity extends Activity {
                     int best=-1;double distance=Double.POSITIVE_INFINITY;
                     for(int i=0;i<ElementLayout.COUNT;i++){
                         ElementLayout.Element e=elements[i];
-                        if(e.hidden&&i!=selectedElement)continue;
+                        if((e.hidden&&i!=selectedElement)||(analog.mode==AnalogDesign.ANALOG&&i<2))continue;
                         if(Math.abs(x-e.x)>ElementLayout.halfWidth(i,e)+10||
                             Math.abs(y-e.y)>ElementLayout.halfHeight(i,e)+10)continue;
                         double d=Math.hypot(x-e.x,y-e.y);
@@ -468,6 +530,7 @@ public class MainActivity extends Activity {
     }
     private ElementLayout.Element[] currentLayout(){return elements.clone();}
     private void validateCurrentDesign()throws Exception{
+        if(analog.mode!=AnalogDesign.DIGITAL)throw new IOException("Analog/Hybrid upload is not supported");
         NativeDial.validateExact(selectedDial,generatedLayout,generatedDigest);
     }
     private void invalidateGeneratedDesign(){
@@ -563,6 +626,138 @@ public class MainActivity extends Activity {
         elements[1]=ElementLayout.clamp(1,elements[1].size(scale).position(horizontal?290:233,horizontal?154:230).visibility(false));
         invalidateGeneratedDesign();syncElementControls();
     }
+    private void analogChanged(AnalogDesign design){
+        if(!canEdit()){syncAnalogControls();return;}
+        analog=design;
+        invalidateGeneratedDesign();syncAnalogControls();
+        if(status!=null)setStatus(analog.mode==AnalogDesign.DIGITAL?"Digital design ready. Upload with one tap.":
+            "Live phone preview only. Export hand assets or choose Digital to upload.");
+    }
+    private SeekBar analogSlider(LinearLayout root,String title,int max,java.util.function.IntConsumer action){
+        root.addView(text(title,14,WHITE));SeekBar bar=new SeekBar(this);bar.setMax(max);root.addView(bar);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            @Override public void onProgressChanged(SeekBar b,int value,boolean user){if(user&&!syncingAnalog)action.accept(value);}
+            @Override public void onStartTrackingTouch(SeekBar b){}
+            @Override public void onStopTrackingTouch(SeekBar b){}
+        });
+        return bar;
+    }
+    private Spinner analogSpinner(LinearLayout root,String title,String[] options,java.util.function.IntConsumer action){
+        root.addView(text(title,14,WHITE));Spinner sp=new Spinner(this);
+        ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,options);
+        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);sp.setAdapter(a);root.addView(sp);
+        sp.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(AdapterView<?> parent,View view,int pos,long id){
+                if(!syncingAnalog&&analogPanel!=null&&secondCheck!=null&&sp.getSelectedItemPosition()==pos)action.accept(pos);
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent){}
+        });
+        return sp;
+    }
+    private static int colorIndex(int argb){
+        for(int i=0;i<AnalogDesign.COLORS.length;i++)if(AnalogDesign.COLORS[i]==argb)return i;
+        return 0;
+    }
+    private void addAnalogControls(LinearLayout root){
+        root.addView(text("Clock type",19,WHITE));
+        LinearLayout modes=new LinearLayout(this);root.addView(modes);
+        for(int i=0;i<3;i++){
+            final int n=i;modeButtons[i]=compactButton(AnalogDesign.MODES[i],()->{
+                if(analog.mode!=n)analogChanged(analog.mode(n));
+            });
+            modes.addView(modeButtons[i],new LinearLayout.LayoutParams(0,dp(48),1));
+        }
+        root.addView(text("Analog and Hybrid are live previews only. Their firmware record format is not verified. Digital uploads remain supported.",13,MUTED));
+        digitalFontPanel=column();root.addView(digitalFontPanel);addFontControls(digitalFontPanel);
+        root.addView(text("Dial markers",17,WHITE));
+        String[] colors={"White","Gold","Mint","Coral","Blue","Black"};
+        markerType=analogSpinner(root,"Marker style",AnalogDesign.MARKERS,n->{if(n!=analog.markers)analogChanged(analog.markers(n));});
+        markerColor=analogSpinner(root,"Marker color",colors,n->{if(AnalogDesign.COLORS[n]!=analog.markerColor)analogChanged(analog.markerColor(AnalogDesign.COLORS[n]));});
+        digitalMarkersCheck=new CheckBox(this);digitalMarkersCheck.setText("Include markers in digital uploads");
+        digitalMarkersCheck.setTextColor(WHITE);root.addView(digitalMarkersCheck);
+        digitalMarkersCheck.setOnCheckedChangeListener((v,b)->{if(!syncingAnalog&&b!=analog.digitalMarkers)analogChanged(analog.digitalMarkers(b));});
+        analogPanel=column();root.addView(analogPanel);
+        analogPanel.addView(text("Analog hands",19,WHITE));
+        LinearLayout handRow=new LinearLayout(this);analogPanel.addView(handRow);
+        for(int i=0;i<3;i++){
+            final int n=i;handButtons[i]=compactButton(AnalogDesign.HANDS[i],()->{selectedHand=n;syncAnalogControls();});
+            handRow.addView(handButtons[i],new LinearLayout.LayoutParams(0,dp(48),1));
+        }
+        analogInfo=text("",14,MINT);analogPanel.addView(analogInfo);
+        handLength=analogSlider(analogPanel,"Hand length",100,v->analogChanged(analog.hand(selectedHand,analog.hand(selectedHand).length(AnalogDesign.LENGTH_MIN[selectedHand]+v))));
+        handWidth=analogSlider(analogPanel,"Hand width",28,v->analogChanged(analog.hand(selectedHand,analog.hand(selectedHand).width(v+2))));
+        handShape=analogSpinner(analogPanel,"Hand shape",AnalogDesign.SHAPES,n->{if(n!=analog.hand(selectedHand).shape)analogChanged(analog.hand(selectedHand,analog.hand(selectedHand).shape(n)));});
+        handColor=analogSpinner(analogPanel,"Hand color",colors,n->{if(AnalogDesign.COLORS[n]!=analog.hand(selectedHand).color)analogChanged(analog.hand(selectedHand,analog.hand(selectedHand).color(AnalogDesign.COLORS[n])));});
+        centerX=analogSlider(analogPanel,"Pivot X",80,v->analogChanged(analog.center(v+193,analog.cy)));
+        centerY=analogSlider(analogPanel,"Pivot Y",80,v->analogChanged(analog.center(analog.cx,v+193)));
+        secondCheck=new CheckBox(this);secondCheck.setText("Show second hand");secondCheck.setTextColor(WHITE);analogPanel.addView(secondCheck);
+        secondCheck.setOnCheckedChangeListener((v,b)->{if(!syncingAnalog&&b!=analog.showSeconds)analogChanged(analog.seconds(b));});
+        analogPanel.addView(button("Reset analog controls",()->analogChanged(AnalogDesign.defaults().mode(analog.mode))));
+        analogPanel.addView(button("Export hand assets (ZIP)",()->{
+            if(!canEdit())return;
+            Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.setType("application/zip");
+            intent.addCategory(Intent.CATEGORY_OPENABLE);intent.putExtra(Intent.EXTRA_TITLE,"aolon-analog-assets.zip");
+            startActivityForResult(intent,EXPORT_HANDS);
+        }));
+        analogPanel.addView(text("Exports transparent PNG hands and pivot metadata for development. This ZIP is not a watch face BIN.",13,MUTED));
+        syncAnalogControls();
+    }
+    private void syncAnalogControls(){
+        if(analogPanel==null||handLength==null||secondCheck==null)return;
+        syncingAnalog=true;
+        try{
+            for(int i=0;i<3;i++){
+                modeButtons[i].setTextColor(i==analog.mode?MINT:MUTED);
+                modeButtons[i].setSelected(i==analog.mode);
+                handButtons[i].setTextColor(i==selectedHand?MINT:MUTED);
+                handButtons[i].setSelected(i==selectedHand);
+            }
+            analogPanel.setVisibility(analog.mode==AnalogDesign.DIGITAL?View.GONE:View.VISIBLE);
+            digitalFontPanel.setVisibility(analog.mode==AnalogDesign.ANALOG?View.GONE:View.VISIBLE);
+            digitalMarkersCheck.setVisibility(analog.mode==AnalogDesign.DIGITAL?View.VISIBLE:View.GONE);
+            digitalMarkersCheck.setChecked(analog.digitalMarkers);
+            markerType.setSelection(analog.markers);markerColor.setSelection(colorIndex(analog.markerColor));
+            AnalogDesign.Hand h=analog.hand(selectedHand);
+            handLength.setMax(AnalogDesign.LENGTH_MAX[selectedHand]-AnalogDesign.LENGTH_MIN[selectedHand]);
+            handLength.setProgress(h.length-AnalogDesign.LENGTH_MIN[selectedHand]);
+            handWidth.setMax(AnalogDesign.WIDTH_MAX[selectedHand]-2);handWidth.setProgress(h.width-2);
+            handShape.setSelection(h.shape);handColor.setSelection(colorIndex(h.color));
+            centerX.setProgress(analog.cx-193);centerY.setProgress(analog.cy-193);
+            secondCheck.setChecked(analog.showSeconds);
+            analogInfo.setText(AnalogDesign.HANDS[selectedHand]+" • "+h.length+" px length • "+h.width+" px width • Pivot "+analog.cx+", "+analog.cy);
+            modeInfo.setText("466 × 466  •  "+AnalogDesign.MODES[analog.mode]+
+                (analog.mode==AnalogDesign.DIGITAL?"  •  Native compiler":"  •  Preview only"));
+            if(analog.mode!=AnalogDesign.DIGITAL)refreshHandSprites();
+            face.invalidate();refreshInstall();
+        }finally{syncingAnalog=false;}
+    }
+    private void writeHandAssets(Uri uri)throws IOException{
+        AnalogDesign design=analog;
+        StringBuilder metadata=new StringBuilder("{\"screenWidth\":466,\"screenHeight\":466,\"centerX\":")
+            .append(design.cx).append(",\"centerY\":").append(design.cy)
+            .append(",\"showSeconds\":").append(design.showSeconds).append(",\"hands\":[");
+        try(OutputStream raw=getContentResolver().openOutputStream(uri)){
+            if(raw==null)throw new IOException("Cannot open output");
+            try(java.util.zip.ZipOutputStream zip=new java.util.zip.ZipOutputStream(raw)){
+                for(int i=0;i<3;i++){
+                    AnalogDesign.Sprite sprite=AnalogDesign.rasterize(design.hand(i));
+                    String name=AnalogDesign.HANDS[i].toLowerCase(Locale.US)+".png";
+                    zip.putNextEntry(new java.util.zip.ZipEntry(name));
+                    Bitmap b=Bitmap.createBitmap(sprite.pixels,sprite.width,sprite.height,Bitmap.Config.ARGB_8888);
+                    try{if(!b.compress(Bitmap.CompressFormat.PNG,100,zip))throw new IOException("PNG encoding failed");}finally{b.recycle();}
+                    zip.closeEntry();
+                    if(i>0)metadata.append(',');
+                    metadata.append("{\"file\":\"").append(name).append("\",\"width\":").append(sprite.width)
+                        .append(",\"height\":").append(sprite.height).append(",\"pivotX\":").append(sprite.pivotX)
+                        .append(",\"pivotY\":").append(sprite.pivotY).append('}');
+                }
+                metadata.append("]}");
+                zip.putNextEntry(new java.util.zip.ZipEntry("pivots.json"));
+                zip.write(metadata.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));zip.closeEntry();
+            }
+        }
+        Toast.makeText(this,"Hand assets exported",Toast.LENGTH_LONG).show();
+    }
     private void addFontControls(LinearLayout root){
         root.addView(text("Digital clock",19,WHITE));
         root.addView(text("Choose a font for the live hour and minute digits.",13,MUTED));
@@ -583,7 +778,7 @@ public class MainActivity extends Activity {
             Intent in=new Intent(Intent.ACTION_OPEN_DOCUMENT);in.setType("*/*");
             in.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(in,PICK_FONT);
         }));
-        root.addView(text("Choose Styles for clock layouts. Analog support is planned.",13,MUTED));
+        root.addView(text("Choose Styles for digital clock layouts.",13,MUTED));
     }
     private void importClockFont(Uri uri)throws Exception{
         File temp=File.createTempFile("clock-font-",".font",getCacheDir());
@@ -666,7 +861,7 @@ public class MainActivity extends Activity {
         }finally{bmp.recycle();}
         return mask;
     }
-    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==BT_ON){if(result==RESULT_OK){if(quickPending)quickConnectOrScan();else startScan();}else if(quickPending)cancelQuick("Bluetooth was not enabled.");return;}if(result!=RESULT_OK||data==null||data.getData()==null){return;}Uri uri=data.getData();try{if(req==SAVE_CUSTOM){if(!generatedSelected||selectedDial==null)throw new IOException("Generate a custom dial first");validateCurrentDesign();try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("Cannot save");out.write(selectedDial);}Toast.makeText(this,"Custom BIN saved",Toast.LENGTH_LONG).show();return;}if(req==PICK_FONT){if(!transferBusy())importClockFont(uri);return;}if(req==SELECT_DIAL){if(!quickPending&&!transferBusy())loadDial(uri);return;}if(req==BIN){inspectBin(uri);return;}if(req==PHOTO){if(transferBusy())return;BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}if(o.outWidth<=0||o.outHeight<=0)throw new IOException("Unsupported image");o.inJustDecodeBounds=false;o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1800)o.inSampleSize*=2;try(InputStream in=getContentResolver().openInputStream(uri)){Bitmap b=BitmapFactory.decodeStream(in,null,o);if(b==null)throw new IOException("Unsupported image");background=b;solidColor=null;face.invalidate();invalidateGeneratedDesign();}}else if(req==SAVE){try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null||!render().compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Unable to save");}Toast.makeText(this,"Background saved",Toast.LENGTH_LONG).show();}}catch(Exception e){Toast.makeText(this,"Image error: "+e.getMessage(),Toast.LENGTH_LONG).show();}}
+    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==BT_ON){if(result==RESULT_OK){if(quickPending)quickConnectOrScan();else startScan();}else if(quickPending)cancelQuick("Bluetooth was not enabled.");return;}if(result!=RESULT_OK||data==null||data.getData()==null){return;}Uri uri=data.getData();try{if(req==EXPORT_HANDS){if(canEdit())writeHandAssets(uri);return;}if(req==SAVE_CUSTOM){if(!generatedSelected||selectedDial==null)throw new IOException("Generate a custom dial first");validateCurrentDesign();try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("Cannot save");out.write(selectedDial);}Toast.makeText(this,"Custom BIN saved",Toast.LENGTH_LONG).show();return;}if(req==PICK_FONT){if(!transferBusy())importClockFont(uri);return;}if(req==SELECT_DIAL){if(!quickPending&&!transferBusy())loadDial(uri);return;}if(req==BIN){inspectBin(uri);return;}if(req==PHOTO){if(transferBusy())return;BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}if(o.outWidth<=0||o.outHeight<=0)throw new IOException("Unsupported image");o.inJustDecodeBounds=false;o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1800)o.inSampleSize*=2;try(InputStream in=getContentResolver().openInputStream(uri)){Bitmap b=BitmapFactory.decodeStream(in,null,o);if(b==null)throw new IOException("Unsupported image");background=b;solidColor=null;face.invalidate();invalidateGeneratedDesign();}}else if(req==SAVE){try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null||!render().compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Unable to save");}Toast.makeText(this,"Background saved",Toast.LENGTH_LONG).show();}}catch(Exception e){Toast.makeText(this,"Image error: "+e.getMessage(),Toast.LENGTH_LONG).show();}}
     private void inspectBin(Uri uri){
         String result;
         try(InputStream in=getContentResolver().openInputStream(uri)){
@@ -914,10 +1109,13 @@ public class MainActivity extends Activity {
             .setPositiveButton("Disconnect",(d,w)->{stopScan("Stopped.");closeGatt();}).show();
     }
     private void refreshInstall(){
-        if(quickButton!=null)quickButton.setEnabled(!quickPending&&!transferBusy());
+        if(quickButton!=null){
+            quickButton.setEnabled(!quickPending&&!transferBusy()&&analog.mode==AnalogDesign.DIGITAL);
+            quickButton.setText(analog.mode==AnalogDesign.DIGITAL?"Upload to watch":"Analog preview — upload unavailable");
+        }
         if(cancelButton!=null)cancelButton.setVisibility(quickPending||transferBusy()?View.VISIBLE:View.GONE);
         if(installDialButton!=null)installDialButton.setEnabled(
-            !quickPending&&!transferBusy()&&uploader==null&&gattReady&&probeStage==8&&dialCompatible&&dialQueryWritten&&
+            !quickPending&&!transferBusy()&&analog.mode==AnalogDesign.DIGITAL&&uploader==null&&gattReady&&probeStage==8&&dialCompatible&&dialQueryWritten&&
             selectedDial!=null&&selectedDial.length<=dialCapacity);
     }
     private android.content.SharedPreferences prefs(){return getSharedPreferences("face-studio-setup",MODE_PRIVATE);}
@@ -930,6 +1128,7 @@ public class MainActivity extends Activity {
         return n.contains("AOLON")&&n.contains("GTR3");
     }
     private void requestQuickUpload(){
+        if(analog.mode!=AnalogDesign.DIGITAL){setStatus("Analog/Hybrid is preview only. Select Digital for upload.");return;}
         if(quickPending||transferBusy())return;
         if(!prefs().getBoolean("uploadWarningAccepted",false)){
             new AlertDialog.Builder(this).setTitle("Upload to your watch")
@@ -940,6 +1139,7 @@ public class MainActivity extends Activity {
         }else startQuickUpload();
     }
     private void startQuickUpload(){
+        if(analog.mode!=AnalogDesign.DIGITAL){setStatus("Analog/Hybrid cannot be uploaded yet.");return;}
         if(quickPending||transferBusy())return;
         stopScan("");closeGatt();quickPending=true;refreshInstall();
         transferProgress.setProgress(0);
@@ -1037,6 +1237,7 @@ public class MainActivity extends Activity {
     }
     private void generateCustomDial(){
         if(transferBusy()){setStatus("Transfer active.");return;}
+        if(analog.mode!=AnalogDesign.DIGITAL){invalidateGeneratedDesign();setStatus("Analog/Hybrid watch-side format not verified. No BIN generated.");return;}
         try{
             Bitmap bitmap=render();
             int[] pixels=new int[466*466];
@@ -1076,6 +1277,7 @@ public class MainActivity extends Activity {
             }).show();
     }
     private void beginDialInstall(){
+        if(analog.mode!=AnalogDesign.DIGITAL){setStatus("Analog/Hybrid is preview only; nothing sent.");return;}
         if(!permitted()||gatt==null||!gattReady||probeStage!=8||!dialCompatible||!dialQueryWritten||negotiatedMtu!=247||
                 selectedDial==null||selectedDial.length>dialCapacity||uploader!=null)return;
         final BluetoothGatt session=gatt;
