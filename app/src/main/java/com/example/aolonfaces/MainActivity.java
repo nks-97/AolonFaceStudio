@@ -285,7 +285,7 @@ public class MainActivity extends Activity {
         styles.addView(button("Horizontal",()->{if(canEdit())clockPreset(true,100);}));
         styles.addView(button("Stacked",()->{if(canEdit())clockPreset(false,100);}));
         styles.addView(button("Minimal",()->{if(canEdit())clockPreset(true,75);}));
-        styles.addView(text("Digital layouts keep the clock live on the watch. Analog/Hybrid designs are preview-only. Adjust digital elements in Elements.",13,MUTED));
+        styles.addView(text("Digital layouts keep the clock live on the watch. Adjust digital elements in Elements.",13,MUTED));
         previewCheck=new CheckBox(this);previewCheck.setText("Show live-element preview");
         previewCheck.setTextColor(WHITE);previewCheck.setChecked(sample);
         previewCheck.setOnCheckedChangeListener((v,b)->{sample=b;face.invalidate();});styles.addView(previewCheck);
@@ -330,7 +330,7 @@ public class MainActivity extends Activity {
         invalidateGeneratedDesign();designTitle.setText(designName);
         fontInfo.setText("Clock font: "+clockFontName);
         previewCheck.setChecked(sample);syncElementControls();syncAnalogControls();
-        if(status!=null)setStatus(analog.mode==AnalogDesign.DIGITAL?"Digital design ready.":"Analog/Hybrid preview only.");
+        if(status!=null)setStatus(analog.mode==AnalogDesign.DIGITAL?"Digital design ready.":"Analog/Hybrid experimental upload ready.");
     }
     private void refreshGallery(){
         galleryItems.removeAllViews();
@@ -371,7 +371,7 @@ public class MainActivity extends Activity {
     private LinearLayout buildSettings(LinearLayout root){
         LinearLayout general=panel(root);general.addView(text("Face Studio v0.9.3",20,WHITE));
         general.addView(text("Standalone digital compiler",14,MINT));
-        general.addView(text("No original BIN is required. Digital one-click upload is enabled. Analog and Hybrid are live design previews; their watch-side rotation metadata is not yet verified.",14,MUTED));
+        general.addView(text("No original BIN is required. Digital, Analog and Hybrid uploads are supported; watch-side analog rotation remains experimental.",14,MUTED));
         LinearLayout advanced=panel(root);advanced.setVisibility(View.GONE);
         // Put the toggle before its panel.
         Button toggle=button("Advanced diagnostics",()->advanced.setVisibility(advanced.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
@@ -530,8 +530,7 @@ public class MainActivity extends Activity {
     }
     private ElementLayout.Element[] currentLayout(){return elements.clone();}
     private void validateCurrentDesign()throws Exception{
-        if(analog.mode!=AnalogDesign.DIGITAL)throw new IOException("Analog/Hybrid upload is not supported");
-        NativeDial.validateExact(selectedDial,generatedLayout,generatedDigest);
+        AnalogDial.validateExact(selectedDial,generatedLayout,analog,generatedDigest);
     }
     private void invalidateGeneratedDesign(){
         if(quickPending)cancelQuick("Design changed. Tap Upload to watch again.");
@@ -631,7 +630,7 @@ public class MainActivity extends Activity {
         analog=design;
         invalidateGeneratedDesign();syncAnalogControls();
         if(status!=null)setStatus(analog.mode==AnalogDesign.DIGITAL?"Digital design ready. Upload with one tap.":
-            "Live phone preview only. Export hand assets or choose Digital to upload.");
+            "Analog design ready. Experimental watch upload available.");
     }
     private SeekBar analogSlider(LinearLayout root,String title,int max,java.util.function.IntConsumer action){
         root.addView(text(title,14,WHITE));SeekBar bar=new SeekBar(this);bar.setMax(max);root.addView(bar);
@@ -667,7 +666,7 @@ public class MainActivity extends Activity {
             });
             modes.addView(modeButtons[i],new LinearLayout.LayoutParams(0,dp(48),1));
         }
-        root.addView(text("Analog and Hybrid are live previews only. Their firmware record format is not verified. Digital uploads remain supported.",13,MUTED));
+        root.addView(text("Analog and Hybrid uploads are experimental. Start with default hands and keep a known working dial for recovery.",13,MUTED));
         digitalFontPanel=column();root.addView(digitalFontPanel);addFontControls(digitalFontPanel);
         root.addView(text("Dial markers",17,WHITE));
         String[] colors={"White","Gold","Mint","Coral","Blue","Black"};
@@ -726,7 +725,7 @@ public class MainActivity extends Activity {
             secondCheck.setChecked(analog.showSeconds);
             analogInfo.setText(AnalogDesign.HANDS[selectedHand]+" • "+h.length+" px length • "+h.width+" px width • Pivot "+analog.cx+", "+analog.cy);
             modeInfo.setText("466 × 466  •  "+AnalogDesign.MODES[analog.mode]+
-                (analog.mode==AnalogDesign.DIGITAL?"  •  Native compiler":"  •  Preview only"));
+                (analog.mode==AnalogDesign.DIGITAL?"  •  Native compiler":"  •  Experimental"));
             if(analog.mode!=AnalogDesign.DIGITAL)refreshHandSprites();
             face.invalidate();refreshInstall();
         }finally{syncingAnalog=false;}
@@ -1110,12 +1109,12 @@ public class MainActivity extends Activity {
     }
     private void refreshInstall(){
         if(quickButton!=null){
-            quickButton.setEnabled(!quickPending&&!transferBusy()&&analog.mode==AnalogDesign.DIGITAL);
-            quickButton.setText(analog.mode==AnalogDesign.DIGITAL?"Upload to watch":"Analog preview — upload unavailable");
+            quickButton.setEnabled(!quickPending&&!transferBusy());
+            quickButton.setText("Upload to watch");
         }
         if(cancelButton!=null)cancelButton.setVisibility(quickPending||transferBusy()?View.VISIBLE:View.GONE);
         if(installDialButton!=null)installDialButton.setEnabled(
-            !quickPending&&!transferBusy()&&analog.mode==AnalogDesign.DIGITAL&&uploader==null&&gattReady&&probeStage==8&&dialCompatible&&dialQueryWritten&&
+            !quickPending&&!transferBusy()&&(analog.mode==AnalogDesign.DIGITAL||generatedSelected)&&uploader==null&&gattReady&&probeStage==8&&dialCompatible&&dialQueryWritten&&
             selectedDial!=null&&selectedDial.length<=dialCapacity);
     }
     private android.content.SharedPreferences prefs(){return getSharedPreferences("face-studio-setup",MODE_PRIVATE);}
@@ -1128,8 +1127,14 @@ public class MainActivity extends Activity {
         return n.contains("AOLON")&&n.contains("GTR3");
     }
     private void requestQuickUpload(){
-        if(analog.mode!=AnalogDesign.DIGITAL){setStatus("Analog/Hybrid is preview only. Select Digital for upload.");return;}
         if(quickPending||transferBusy())return;
+        if(analog.mode!=AnalogDesign.DIGITAL&&!prefs().getBoolean("analogWarningAccepted",false)){
+            new AlertDialog.Builder(this).setTitle("Experimental analog upload")
+                .setMessage("The analog format is inferred from compatible samples, but generated analog dials are not yet tested on your watch. Keep the watch charged and a working digital design available for recovery. Continue once to enable one-tap analog uploads.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,i)->{
+                    prefs().edit().putBoolean("analogWarningAccepted",true).apply();requestQuickUpload();
+                }).show();return;
+        }
         if(!prefs().getBoolean("uploadWarningAccepted",false)){
             new AlertDialog.Builder(this).setTitle("Upload to your watch")
                 .setMessage("Upload replaces the downloadable watch face. Keep the watch charged and nearby, and close the official Aolon app. If interrupted, use the official app to restore the dial. Future taps on Upload to watch will install directly after compatibility checks.")
@@ -1139,7 +1144,6 @@ public class MainActivity extends Activity {
         }else startQuickUpload();
     }
     private void startQuickUpload(){
-        if(analog.mode!=AnalogDesign.DIGITAL){setStatus("Analog/Hybrid cannot be uploaded yet.");return;}
         if(quickPending||transferBusy())return;
         stopScan("");closeGatt();quickPending=true;refreshInstall();
         transferProgress.setProgress(0);
@@ -1237,18 +1241,17 @@ public class MainActivity extends Activity {
     }
     private void generateCustomDial(){
         if(transferBusy()){setStatus("Transfer active.");return;}
-        if(analog.mode!=AnalogDesign.DIGITAL){invalidateGeneratedDesign();setStatus("Analog/Hybrid watch-side format not verified. No BIN generated.");return;}
         try{
             Bitmap bitmap=render();
             int[] pixels=new int[466*466];
             try{bitmap.getPixels(pixels,0,466,0,0,466,466);}finally{bitmap.recycle();}
-            ElementLayout.Element[] settings=currentLayout();
+            ElementLayout.Element[] settings=AnalogDial.layout(currentLayout(),analog);
             byte[][] masks=new byte[NativeDial.MASKS][];
             for(int i=0;i<masks.length;i++){
                 Typeface tf=i<2&&clockTypeface!=null?clockTypeface:Typeface.create("sans-serif",Typeface.BOLD);
                 masks[i]=renderNativeFrames(tf,NativeDial.width(i,settings),NativeDial.height(i,settings),NativeDial.frames(i));
             }
-            byte[] generated=NativeDial.make(pixels,settings,masks);
+            byte[] generated=AnalogDial.make(pixels,settings,masks,analog);
             generatedDigest=NativeDial.digest(generated);generatedLayout=settings;
             selectedDial=generated;selectedDialId=NativeDial.ID;generatedSelected=true;
             selectedDialView.setText("Generated custom dial · "+generated.length+" bytes · structural checks passed");
@@ -1277,7 +1280,7 @@ public class MainActivity extends Activity {
             }).show();
     }
     private void beginDialInstall(){
-        if(analog.mode!=AnalogDesign.DIGITAL){setStatus("Analog/Hybrid is preview only; nothing sent.");return;}
+        if(analog.mode!=AnalogDesign.DIGITAL&&!generatedSelected){setStatus("Generate an analog design first; nothing sent.");return;}
         if(!permitted()||gatt==null||!gattReady||probeStage!=8||!dialCompatible||!dialQueryWritten||negotiatedMtu!=247||
                 selectedDial==null||selectedDial.length>dialCapacity||uploader!=null)return;
         final BluetoothGatt session=gatt;
