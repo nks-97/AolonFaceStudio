@@ -70,7 +70,18 @@ public class MainActivity extends Activity {
     private final Runnable gattTimeout=()->{ closeGatt(); setStatus("Connection timed out. Try closing the companion app first."); };
     private LinearLayout[] pages=new LinearLayout[4], tools=new LinearLayout[4];
     private Button[] navButtons=new Button[4], toolButtons=new Button[4];
-    private ScrollView pageScroll, watchScroll;
+    private ScrollView pageScroll, watchScroll, toolScroll;
+    private LinearLayout pageHeader, canvasPage, detailPage;
+    private TextView detailTitle;
+    // The canvas never participates in either scrolling container.
+    private int quickTarget=0;
+    private boolean syncingQuick=false;
+    private Button targetButton, visibilityButton;
+    private final LinearLayout[] quickRows=new LinearLayout[3];
+    private final SeekBar[] quickBars=new SeekBar[3];
+    private final TextView[] quickLabels=new TextView[3],quickValues=new TextView[3];
+    private final Button[] quickMinus=new Button[3],quickPlus=new Button[3];
+    private final int[] quickLow=new int[3],quickHigh=new int[3];
     private LinearLayout galleryItems;
     private TextView pageTitle, designTitle;
     private Button cancelButton;
@@ -135,23 +146,34 @@ public class MainActivity extends Activity {
                          i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;
         });
         setContentView(shell);
-        LinearLayout header=column();header.setPadding(dp(16),dp(6),dp(16),dp(5));
+        LinearLayout header=column();pageHeader=header;header.setPadding(dp(16),dp(6),dp(16),dp(5));
         header.addView(text("AOLON  /  GTR 3    •    FACE STUDIO",12,MINT));
         pageTitle=text("Designer",25,WHITE);pageTitle.setTypeface(null,Typeface.BOLD);
         header.addView(pageTitle);shell.addView(header);
         pageScroll=new ScrollView(this);pageScroll.setFillViewport(true);pageScroll.setClipToPadding(false);
-        shell.addView(pageScroll,new LinearLayout.LayoutParams(-1,0,1));
-        android.widget.FrameLayout host=new android.widget.FrameLayout(this);
+        FrameLayout pageHost=new FrameLayout(this);
+        shell.addView(pageHost,new LinearLayout.LayoutParams(-1,0,1));
+        pageHost.addView(pageScroll,new FrameLayout.LayoutParams(-1,-1));
+        FrameLayout host=new FrameLayout(this);
         pageScroll.addView(host,new ScrollView.LayoutParams(-1,-2));
         for(int i=0;i<pages.length;i++){
-            pages[i]=column();pages[i].setPadding(dp(14),dp(2),dp(14),dp(12));
-            host.addView(pages[i],new android.widget.FrameLayout.LayoutParams(-1,-2));
+            pages[i]=column();pages[i].setPadding(dp(i==1?8:14),dp(2),dp(i==1?8:14),dp(i==1?2:12));
+            // Designer is a full-height sibling of the other pages' ScrollView.
+            if(i==1)pageHost.addView(pages[i],new FrameLayout.LayoutParams(-1,-1));
+            else host.addView(pages[i],new FrameLayout.LayoutParams(-1,-2));
             pages[i].setVisibility(View.GONE);
         }
         buildGallery(pages[0]);
         buildDesigner(pages[1]);
         buildDevice(pages[2]);
         LinearLayout advanced=buildSettings(pages[3]);
+        advanced.addView(button("Export hand assets (ZIP)",()->{
+            if(!canEdit())return;
+            Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.setType("application/zip");
+            intent.addCategory(Intent.CATEGORY_OPENABLE);intent.putExtra(Intent.EXTRA_TITLE,"aolon-analog-assets.zip");
+            startActivityForResult(intent,EXPORT_HANDS);
+        }));
+        advanced.addView(text("Exports transparent PNG hands and pivot metadata for development. This ZIP is not a watch face BIN.",13,MUTED));
         advanced.addView(button("Save 466 × 466 PNG",()->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("image/png");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"aolon-face.png");startActivityForResult(i,SAVE);}));
         advanced.addView(button("Open official Aolon app",this::openCompanion));
         advanced.addView(text("The PNG is a background, not a watch-face binary. Import it manually if your companion app offers photo dials. The native compiler builds all resources internally.",14,MUTED));
@@ -179,11 +201,15 @@ public class MainActivity extends Activity {
         // cancellation visible irrespective of the selected tab.
         LinearLayout footer=column();footer.setBackgroundColor(PANEL);
         footer.setPadding(dp(14),dp(5),dp(14),dp(5));shell.addView(footer);
-        status=text("Ready to design.",13,MINT);status.setMaxLines(3);footer.addView(status);
+        status=text("Ready to design.",12,MINT);status.setMaxLines(1);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.END);status.setPadding(0,dp(1),0,dp(1));
+        status.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("Upload status")
+            .setMessage(status.getText()+"\n\n"+transferView.getText()).setPositiveButton("OK",null).show());
+        footer.addView(status);
         transferView=text("First use: choose your watch. Later uploads need only one tap.",12,MUTED);
-        transferView.setMaxLines(3);footer.addView(transferView);
+        transferView.setMaxLines(2);transferView.setVisibility(View.GONE);footer.addView(transferView);
         transferProgress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
-        transferProgress.setMax(100);footer.addView(transferProgress,new LinearLayout.LayoutParams(-1,dp(5)));
+        transferProgress.setMax(100);transferProgress.setVisibility(View.GONE);footer.addView(transferProgress,new LinearLayout.LayoutParams(-1,dp(5)));
         watchScroll=new ScrollView(this);watchScroll.setFillViewport(false);
         watchRows=column();watchScroll.addView(watchRows);footer.addView(watchScroll,new LinearLayout.LayoutParams(-1,dp(116)));
         watchRows.setVisibility(View.GONE);watchScroll.setVisibility(View.GONE);
@@ -191,9 +217,9 @@ public class MainActivity extends Activity {
         footer.addView(actions);
         quickButton=button("Upload to watch",this::requestQuickUpload);
         quickButton.setTextColor(0xff10241e);quickButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(MINT));
-        actions.addView(quickButton,new LinearLayout.LayoutParams(0,dp(52),1));
+        actions.addView(quickButton,new LinearLayout.LayoutParams(0,dp(48),1));
         cancelButton=button("Cancel",this::requestDisconnect);
-        actions.addView(cancelButton,new LinearLayout.LayoutParams(dp(92),dp(52)));
+        actions.addView(cancelButton,new LinearLayout.LayoutParams(dp(92),dp(48)));
         cancelButton.setVisibility(View.GONE);
 
         LinearLayout nav=new LinearLayout(this);nav.setBackgroundColor(BG);
@@ -214,7 +240,7 @@ public class MainActivity extends Activity {
         BluetoothManager manager=(BluetoothManager)getSystemService(BLUETOOTH_SERVICE);
         adapter=manager==null?null:manager.getAdapter();
         new android.util.AtomicFile(new File(getFilesDir(),"original-22308001.bin")).delete();
-        updateSetupInfo();showPage(1);showTool(0);refreshInstall();historyLast=snapshot();syncHistoryButtons();
+        updateSetupInfo();showPage(1);refreshInstall();historyLast=snapshot();syncHistoryButtons();
     }
     private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
     private android.graphics.drawable.GradientDrawable rounded(int color,int radius){
@@ -242,18 +268,231 @@ public class MainActivity extends Activity {
             }
         }
         pageTitle.setText(titles[index]);
+        pageHeader.setVisibility(index==1?View.GONE:View.VISIBLE);
+        pageScroll.setVisibility(index==1?View.GONE:View.VISIBLE);
         if(index==0)refreshGallery();
+        if(index==1)showCanvas();
         if(quickButton!=null)quickButton.setVisibility(index==1||index==2?View.VISIBLE:View.GONE);
         pageScroll.scrollTo(0,0);
     }
     private void showTool(int index){
         toolIndex=index;
+        canvasPage.setVisibility(View.GONE);detailPage.setVisibility(View.VISIBLE);
+        detailTitle.setText(new String[]{"Background","Clock","Layers","Styles"}[index]);
+        toolScroll.scrollTo(0,0);
         for(int i=0;i<tools.length;i++){
             tools[i].setVisibility(i==index?View.VISIBLE:View.GONE);
             toolButtons[i].setTextColor(i==index?MINT:MUTED);
             toolButtons[i].setBackgroundTintList(android.content.res.ColorStateList.valueOf(i==index?0xff203831:PANEL));
             toolButtons[i].setSelected(i==index);
         }
+    }
+
+    private void showCanvas(){
+        if(canvasPage==null||detailPage==null)return;
+        detailPage.setVisibility(View.GONE);canvasPage.setVisibility(View.VISIBLE);
+        for(Button b:toolButtons)if(b!=null){b.setSelected(false);b.setTextColor(WHITE);b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(PANEL));}
+        syncQuickControls();face.invalidate();
+    }
+    @Override public void onBackPressed(){
+        if(pageIndex==1&&detailPage.getVisibility()==View.VISIBLE){showCanvas();return;}
+        if(pageIndex!=1){showPage(1);return;}
+        super.onBackPressed();
+    }
+    private boolean targetAvailable(int n){
+        if(n>=0&&n<5)return n>=2||analog.mode!=AnalogDesign.ANALOG;
+        if(n>=5&&n<8)return analog.mode!=AnalogDesign.DIGITAL;
+        return n==8||n==9||(n>=10&&n-10<decorations.size());
+    }
+    private String targetName(int n){
+        if(n<5)return (n<2?"Digital ":"")+ElementLayout.NAMES[n];
+        if(n<8)return AnalogDesign.HANDS[n-5]+" hand";
+        if(n==8)return "Dial marks";
+        if(n==9)return "Background";
+        return decorations.get(n-10).label;
+    }
+    private boolean targetLocked(int n){return n>=10?decorations.get(n-10).locked:locked(n);}
+    private boolean targetVisible(int n){
+        if(n<5)return !elements[n].hidden;
+        if(n<8)return analog.handVisible(n-5);
+        if(n==8)return analog.markersVisible();
+        return n==9||decorations.get(n-10).visible;
+    }
+    private void selectQuickTarget(int n,boolean returnToCanvas){
+        if(!targetAvailable(n))return;
+        quickTarget=n;selectedDecor=n>=10?n-10:-1;
+        if(n<5){selectedElement=n;syncElementControls();}
+        else if(n<8){selectedHand=n-5;syncAnalogControls();}
+        if(returnToCanvas)showCanvas();
+        syncQuickControls();face.invalidate();
+    }
+    private void pickQuickTarget(){
+        ArrayList<Integer> ids=new ArrayList<>();ArrayList<String> labels=new ArrayList<>();
+        for(int n=0;n<10+decorations.size();n++)if(targetAvailable(n)){
+            ids.add(n);labels.add(targetName(n)+(targetVisible(n)?"":" [hidden]")+(targetLocked(n)?" [locked]":""));
+        }
+        new AlertDialog.Builder(this).setTitle("Select layer")
+            .setSingleChoiceItems(labels.toArray(new String[0]),ids.indexOf(quickTarget),(d,i)->{
+                selectQuickTarget(ids.get(i),true);d.dismiss();
+            }).setNegativeButton("Cancel",null).show();
+    }
+    private void quickToggle(){
+        int n=quickTarget;if(!canEdit()||!targetAvailable(n)||targetLocked(n)||n==9)return;
+        if(n<5){selectedElement=n;changeElement(elements[n].visibility(!elements[n].hidden));}
+        else if(n<8)analogChanged(analog.handVisible(n-5,!analog.handSelected(n-5)));
+        else if(n==8){
+            AnalogDesign next=analog.showMarkers(!analog.markersVisible());
+            if(next.showMarkers&&next.markers==0)next=next.markers(1);
+            analogChanged(next);
+        }else{
+            Decoration d=decorations.get(n-10);decorations.set(n-10,d.change(d.label,d.x,d.y,d.size,d.color,!d.visible,d.locked));designEdited();
+        }
+    }
+    private void quickProperties(){
+        int n=quickTarget;
+        if(n<5){
+            if(!canEdit()||locked(n)){showTool(2);return;}
+            String[] names={"Original color","White","Amber","Cyan","Mint","Red","Yellow","Custom HEX…","Reset element","All layers"};
+            int[] colors={-1,0xffffffff,0xffff9900,0xff00bfff,0xff79e2ca,0xffff4040,0xffffe044};
+            new AlertDialog.Builder(this).setTitle(targetName(n)).setItems(names,(d,i)->{
+                if(!canEdit()||locked(n))return;
+                selectedElement=n;
+                if(i<colors.length)changeElement(elements[n].color(i==0?ElementLayout.ORIGINAL:ElementLayout.rgb565(colors[i])));
+                else if(i==7)askHex(elementPreviewColor(n,elements[n]),c->{
+                    if(canEdit()&&!locked(n)){selectElement(n);changeElement(elements[n].color(ElementLayout.rgb565(c)));}
+                });
+                else if(i==8)changeElement(ElementLayout.defaults()[n]);
+                else showTool(2);
+            }).setNegativeButton("Cancel",null).show();
+        }else if(n<8)showTool(1);
+        else if(n==8)showTool(3);
+        else if(n==9)showTool(0);
+        else editDecoration(n-10);
+    }
+    private void buildQuickInspector(LinearLayout root){
+        LinearLayout inspector=column();inspector.setBackground(rounded(PANEL,12));
+        inspector.setPadding(dp(4),0,dp(4),0);root.addView(inspector);
+        LinearLayout selection=new LinearLayout(this);selection.setGravity(Gravity.CENTER_VERTICAL);inspector.addView(selection);
+        targetButton=compactButton("Select layer",this::pickQuickTarget);
+        targetButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        selection.addView(targetButton,new LinearLayout.LayoutParams(0,dp(44),1));
+        visibilityButton=compactButton("Hide",this::quickToggle);
+        selection.addView(visibilityButton,new LinearLayout.LayoutParams(dp(52),dp(44)));
+        selection.addView(compactButton("More",this::quickProperties),new LinearLayout.LayoutParams(dp(56),dp(44)));
+        for(int i=0;i<3;i++){
+            final int axis=i;LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
+            quickRows[i]=row;inspector.addView(row,new LinearLayout.LayoutParams(-1,dp(44)));
+            TextView label=text("",12,MUTED);label.setPadding(0,0,0,0);quickLabels[i]=label;
+            row.addView(label,new LinearLayout.LayoutParams(dp(48),-2));
+            Button minus=compactButton("−",()->nudgeQuick(axis,-1));minus.setContentDescription("Decrease value");
+            quickMinus[i]=minus;row.addView(minus,new LinearLayout.LayoutParams(dp(40),-1));
+            SeekBar bar=new SeekBar(this);bar.setPadding(dp(8),0,dp(8),0);quickBars[i]=bar;
+            row.addView(bar,new LinearLayout.LayoutParams(0,-1,1));
+            Button plus=compactButton("+",()->nudgeQuick(axis,1));plus.setContentDescription("Increase value");
+            quickPlus[i]=plus;row.addView(plus,new LinearLayout.LayoutParams(dp(40),-1));
+            TextView val=text("",12,MINT);val.setGravity(Gravity.CENTER);val.setPadding(0,0,0,0);
+            quickValues[i]=val;row.addView(val,new LinearLayout.LayoutParams(dp(46),-1));
+            val.setOnClickListener(v->editQuickValue(axis));
+            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                @Override public void onProgressChanged(SeekBar b,int progress,boolean user){
+                    if(user&&!syncingQuick)setQuickValue(axis,quickLow[axis]+progress);
+                }
+                @Override public void onStartTrackingTouch(SeekBar b){beginHistoryGesture();}
+                @Override public void onStopTrackingTouch(SeekBar b){endHistoryGesture();refreshLayers();}
+            });
+        }
+    }
+    private void quickRow(int axis,String label,int low,int high,int value,boolean enabled,String suffix){
+        quickRows[axis].setVisibility(View.VISIBLE);
+        quickLabels[axis].setText(label);
+        quickLow[axis]=low;quickHigh[axis]=high;
+        quickBars[axis].setMax(high-low);quickBars[axis].setProgress(value-low);
+        quickBars[axis].setContentDescription(label);
+        quickBars[axis].setEnabled(enabled);
+        quickMinus[axis].setEnabled(enabled&&value>low);quickPlus[axis].setEnabled(enabled&&value<high);
+        quickMinus[axis].setContentDescription("Decrease "+label);quickPlus[axis].setContentDescription("Increase "+label);
+        quickValues[axis].setText(value+suffix);quickValues[axis].setTextColor(MINT);quickValues[axis].setEnabled(enabled);
+        quickValues[axis].setContentDescription("Enter exact "+label+", current "+value+suffix);
+    }
+    private void syncQuickControls(){
+        if(targetButton==null||quickBars[2]==null)return;
+        if(!targetAvailable(quickTarget))quickTarget=analog.mode==AnalogDesign.ANALOG?5:0;
+        int n=quickTarget;
+        selectedDecor=n>=10?n-10:-1;
+        if(n<5)selectedElement=n;else if(n<8)selectedHand=n-5;
+        syncingQuick=true;
+        try{
+            boolean enabled=!targetLocked(n)&&!quickPending&&!transferBusy();
+            targetButton.setText(targetName(n)+(targetLocked(n)?" • locked":!targetVisible(n)?" • hidden":"")+"  ▾");
+            visibilityButton.setVisibility(n==9?View.GONE:View.VISIBLE);
+            visibilityButton.setText(targetVisible(n)?"Hide":"Show");visibilityButton.setEnabled(enabled);
+            if(n<5){
+                ElementLayout.Element e=elements[n];
+                int w=ElementLayout.halfWidth(n,e),h=ElementLayout.halfHeight(n,e);
+                quickRow(0,"X",w,466-w,e.x,enabled,"");
+                quickRow(1,"Y",h,466-h,e.y,enabled,"");
+                quickRow(2,"Size",75,125,e.scale,enabled,"%");
+                boolean fits=ElementLayout.fitsCircle(n,e)||e.hidden;
+                for(TextView v:quickValues)v.setTextColor(fits?MINT:0xffffa060);
+            }else if(n<8){
+                boolean pivot=enabled&&(lockMask&0xe0)==0;
+                // All hands share the pivot; bounds remain enforced by AnalogDesign.center.
+                quickRow(0,"Pivot X",193,273,analog.cx,pivot,"");
+                quickRow(1,"Pivot Y",193,273,analog.cy,pivot,"");
+                quickRow(2,"Length",AnalogDesign.LENGTH_MIN[n-5],AnalogDesign.LENGTH_MAX[n-5],analog.hand(n-5).length,enabled,"");
+            }else if(n==8){
+                quickRow(0,"Radius",AnalogDesign.MARKER_MIN_RADIUS,AnalogDesign.MARKER_MAX_RADIUS,analog.markerRadius,enabled,"");
+                quickRow(1,"Size",AnalogDesign.MARKER_MIN_SIZE,AnalogDesign.MARKER_MAX_SIZE,analog.markerSize,enabled,"%");
+                quickRows[2].setVisibility(View.GONE);
+            }else if(n==9){
+                enabled=enabled&&background!=null;
+                quickRow(0,"Pan X",-100,100,panX,enabled,"");
+                quickRow(1,"Pan Y",-100,100,panY,enabled,"");
+                quickRow(2,"Zoom",100,300,zoom,enabled,"%");
+            }else{
+                Decoration d=decorations.get(n-10);
+                quickRow(0,"X",0,466,d.x,enabled,"");
+                quickRow(1,"Y",0,466,d.y,enabled,"");
+                quickRow(2,"Size",d.image==null?8:16,d.image==null?100:466,d.size,enabled,"");
+            }
+        }finally{syncingQuick=false;}
+    }
+    private void nudgeQuick(int axis,int delta){
+        if(quickBars[axis].isEnabled())
+            setQuickValue(axis,quickLow[axis]+quickBars[axis].getProgress()+delta);
+    }
+    private void editQuickValue(int axis){
+        if(!canEdit()||!quickBars[axis].isEnabled())return;
+        final int target=quickTarget;
+        LinearLayout box=column();
+        EditText input=field(box,quickLabels[axis].getText()+" ("+quickLow[axis]+"–"+quickHigh[axis]+")",
+            ""+(quickLow[axis]+quickBars[axis].getProgress()),true);
+        fieldsDialog("Exact value",box,()->{
+            if(target!=quickTarget||!quickBars[axis].isEnabled())return;
+            setQuickValue(axis,readInt(input,quickLow[axis],quickHigh[axis]));
+        });
+    }
+    private void setQuickValue(int axis,int value){
+        if(!canEdit()||!targetAvailable(quickTarget)||!quickBars[axis].isEnabled()){syncQuickControls();return;}
+        int n=quickTarget;value=LayerGeometry.clamp(value,quickLow[axis],quickHigh[axis]);
+        if(n<5){
+            selectedElement=n;ElementLayout.Element e=elements[n];
+            changeElement(axis==0?e.position(value,e.y):axis==1?e.position(e.x,value):e.size(value));
+        }else if(n<8){
+            AnalogDesign next=axis==0?analog.center(value,analog.cy):axis==1?analog.center(analog.cx,value):
+                analog.hand(n-5,analog.hand(n-5).length(value));
+            analogChanged(next);
+        }else if(n==8){
+            analogChanged(axis==0?analog.markerRadius(value):analog.markerSize(value));
+        }else if(n==9){
+            if(axis==0)panX=value;else if(axis==1)panY=value;else zoom=value;
+            designEdited();
+        }else{
+            Decoration d=decorations.get(n-10);
+            decorations.set(n-10,d.change(d.label,axis==0?value:d.x,axis==1?value:d.y,axis==2?value:d.size,d.color,d.visible,d.locked));
+            designEdited();
+        }
+        syncQuickControls();face.invalidate();
     }
     private boolean canEdit(){
         if(transferBusy()||quickPending){setStatus("Finish or cancel the current upload first.");return false;}
@@ -293,7 +532,7 @@ public class MainActivity extends Activity {
         background=d.photo;preset=d.preset;solidColor=d.solid;elements=d.elements.clone();
         clockTypeface=d.typeface;clockFontName=d.fontName;sample=d.preview;analog=d.analog;designName=d.name;
         lockMask=d.lockMask;zoom=d.zoom;panX=d.panX;panY=d.panY;
-        decorations.clear();decorations.addAll(d.decorations);selectedDecor=-1;selectedElement=0;
+        decorations.clear();decorations.addAll(d.decorations);selectedDecor=-1;selectedElement=0;quickTarget=0;
     }
     private void pushHistory(ArrayDeque<DesignSnapshot> stack,DesignSnapshot d){
         stack.addLast(d);while(stack.size()>MAX_HISTORY)stack.removeFirst();
@@ -406,12 +645,12 @@ public class MainActivity extends Activity {
         layerRows.addView(text("Visible on watch · live elements (fixed firmware order)",12,MUTED));
         for(int i=2;i>=0;i--){
             final int n=i;liveLayer(AnalogDesign.HANDS[i]+" hand",i+5,
-                ()->{selectedHand=n;showTool(1);syncAnalogControls();},analog.mode!=AnalogDesign.DIGITAL,analog.handVisible(i),
+                ()->selectQuickTarget(n+5,true),analog.mode!=AnalogDesign.DIGITAL,analog.handVisible(i),
                 ()->analogChanged(analog.handVisible(n,!analog.handSelected(n))));
         }
         for(int i=ElementLayout.COUNT-1;i>=0;i--){
             final int n=i;boolean available=analog.mode!=AnalogDesign.ANALOG||i>=2;
-            liveLayer((i<2?"Digital ":"")+ElementLayout.NAMES[i],i,()->{selectElement(n);editExactElement();},available,available&&!elements[i].hidden,()->{
+            liveLayer((i<2?"Digital ":"")+ElementLayout.NAMES[i],i,()->selectQuickTarget(n,true),available,available&&!elements[i].hidden,()->{
                 if(!canEdit()||locked(n))return;elements[n]=elements[n].visibility(!elements[n].hidden);
                 invalidateGeneratedDesign();syncElementControls();
             });
@@ -420,7 +659,7 @@ public class MainActivity extends Activity {
         if(decorations.isEmpty())layerRows.addView(text("Add text or a transparent PNG.",12,MUTED));
         for(int i=decorations.size()-1;i>=0;i--){
             final int n=i;Decoration d=decorations.get(i);
-            LinearLayout row=layerRow((d.visible?"":"[Hidden] ")+d.label,()->{selectedDecor=n;face.invalidate();editDecoration(n);});
+            LinearLayout row=layerRow((d.visible?"":"[Hidden] ")+d.label,()->selectQuickTarget(10+n,true));
             layerAction(row,d.visible?"Hide":"Show",()->{
                 if(!canEdit()||d.locked)return;decorations.set(n,d.change(d.label,d.x,d.y,d.size,d.color,!d.visible,d.locked));designEdited();
             },!d.locked);
@@ -428,23 +667,24 @@ public class MainActivity extends Activity {
                 if(!canEdit())return;decorations.set(n,d.change(d.label,d.x,d.y,d.size,d.color,d.visible,!d.locked));designEdited();
             },true);
             LinearLayout actions=new LinearLayout(this);layerRows.addView(actions);
+            actions.addView(compactButton("Edit",()->editDecoration(n)),new LinearLayout.LayoutParams(0,dp(40),1));
             actions.addView(compactButton("Up",()->moveDecoration(n,1)),new LinearLayout.LayoutParams(0,dp(40),1));
             actions.addView(compactButton("Down",()->moveDecoration(n,-1)),new LinearLayout.LayoutParams(0,dp(40),1));
             actions.addView(compactButton("Delete",()->{
-                if(!canEdit()||d.locked)return;decorations.remove(n);selectedDecor=-1;designEdited();
+                if(!canEdit()||d.locked)return;decorations.remove(n);selectedDecor=-1;quickTarget=0;designEdited();
             }),new LinearLayout.LayoutParams(0,dp(40),1));
         }
-        liveLayer("Dial marks",MARK_LOCK,()->showTool(3),true,analog.markersVisible(),()->{
+        liveLayer("Dial marks",MARK_LOCK,()->selectQuickTarget(8,true),true,analog.markersVisible(),()->{
             AnalogDesign next=analog.showMarkers(!analog.markersVisible());
             if(next.showMarkers&&next.markers==0)next=next.markers(1);
             analogChanged(next);
         });
-        liveLayer("Background",BG_LOCK,()->showTool(0),true,true,null);
+        liveLayer("Background",BG_LOCK,()->selectQuickTarget(9,true),true,true,null);
     }
     private void moveDecoration(int n,int delta){
         if(!canEdit()||n<0||n>=decorations.size()||decorations.get(n).locked)return;
         int to=n+delta;if(to<0||to>=decorations.size()||decorations.get(to).locked)return;
-        if(LayerGeometry.move(decorations,n,delta)){selectedDecor=to;designEdited();}
+        if(LayerGeometry.move(decorations,n,delta)){selectedDecor=to;quickTarget=10+to;designEdited();}
     }
     private void editDecoration(int index){
         if(!canEdit())return;
@@ -464,7 +704,7 @@ public class MainActivity extends Activity {
             Decoration next=d.change(name,nx,ny,ns,nc,d.visible,d.locked);
             if(index<0){if(decorations.size()>=MAX_DECOR)return;decorations.add(next);selectedDecor=decorations.size()-1;}
             else{if(decorations.get(index).locked)return;decorations.set(index,next);selectedDecor=index;}
-            designEdited();
+            quickTarget=10+selectedDecor;designEdited();showCanvas();
         });
     }
     private void pickLogo(){
@@ -482,7 +722,7 @@ public class MainActivity extends Activity {
         Bitmap b;try(InputStream in=getContentResolver().openInputStream(uri)){b=BitmapFactory.decodeStream(in,null,o);}
         if(b==null)throw new IOException("Unable to decode PNG");
         decorations.add(new Decoration("PNG logo",b,233,125,100,0xffffffff,true,false));
-        selectedDecor=decorations.size()-1;designEdited();showTool(2);
+        selectedDecor=decorations.size()-1;quickTarget=10+selectedDecor;designEdited();showCanvas();
     }
     private RectF decorationBounds(Decoration d,Paint p){
         float w,h;
@@ -506,27 +746,39 @@ public class MainActivity extends Activity {
     }
 
     private void buildDesigner(LinearLayout root){
+        canvasPage=column();root.addView(canvasPage,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout nameRow=new LinearLayout(this);nameRow.setGravity(Gravity.CENTER_VERTICAL);
-        designTitle=text(designName,17,WHITE);nameRow.addView(designTitle,new LinearLayout.LayoutParams(0,-2,1));
-        nameRow.addView(compactButton("Save",this::saveDesign),new LinearLayout.LayoutParams(dp(64),dp(44)));
-        root.addView(nameRow);
-        LinearLayout historyRow=new LinearLayout(this);root.addView(historyRow);
+        LinearLayout nameBox=column();nameRow.addView(nameBox,new LinearLayout.LayoutParams(0,-2,1));
+        designTitle=text(designName,16,WHITE);designTitle.setSingleLine(true);designTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        designTitle.setPadding(0,0,0,0);nameBox.addView(designTitle);
+        modeInfo=text("466 × 466 • Digital",11,MUTED);modeInfo.setPadding(0,0,0,0);modeInfo.setSingleLine(true);nameBox.addView(modeInfo);
         undoButton=compactButton("Undo",()->restoreHistory(false));redoButton=compactButton("Redo",()->restoreHistory(true));
-        historyRow.addView(undoButton,new LinearLayout.LayoutParams(0,dp(44),1));
-        historyRow.addView(redoButton,new LinearLayout.LayoutParams(0,dp(44),1));
-        modeInfo=text("466 × 466  •  Digital  •  Native compiler",12,MUTED);root.addView(modeInfo);
+        nameRow.addView(undoButton,new LinearLayout.LayoutParams(dp(48),dp(44)));
+        nameRow.addView(redoButton,new LinearLayout.LayoutParams(dp(48),dp(44)));
+        nameRow.addView(compactButton("Save",this::saveDesign),new LinearLayout.LayoutParams(dp(48),dp(44)));
+        canvasPage.addView(nameRow);
+
         face=new FaceView();face.setBackground(rounded(0xff090c10,16));
-        int previewHeight=Math.min(290,Math.max(210,(int)(getResources().getDisplayMetrics().heightPixels/
-                getResources().getDisplayMetrics().density/3)));
-        root.addView(face,new LinearLayout.LayoutParams(-1,dp(previewHeight)));
-        root.addView(text("Tap or drag a live readout or decoration. Lock layers to protect them.",12,MUTED));
-        LinearLayout tabs=new LinearLayout(this);root.addView(tabs);
+        // Only the canvas is flexible: controls and upload remain on screen.
+        canvasPage.addView(face,new LinearLayout.LayoutParams(-1,0,1));
+        buildQuickInspector(canvasPage);
+        LinearLayout tabs=new LinearLayout(this);canvasPage.addView(tabs);
         String[] titles={"Background","Clock","Layers","Styles"};
         for(int i=0;i<titles.length;i++){
             final int n=i;toolButtons[i]=compactButton(titles[i],()->showTool(n));
-            tabs.addView(toolButtons[i],new LinearLayout.LayoutParams(0,dp(48),1));
+            tabs.addView(toolButtons[i],new LinearLayout.LayoutParams(0,dp(44),1));
         }
-        for(int i=0;i<tools.length;i++)tools[i]=panel(root);
+
+        detailPage=column();root.addView(detailPage,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout detailHeader=new LinearLayout(this);detailHeader.setGravity(Gravity.CENTER_VERTICAL);
+        detailTitle=text("Tools",19,WHITE);detailHeader.addView(detailTitle,new LinearLayout.LayoutParams(0,-2,1));
+        detailHeader.addView(compactButton("Done",this::showCanvas),new LinearLayout.LayoutParams(dp(80),dp(48)));
+        detailPage.addView(detailHeader);
+        toolScroll=new ScrollView(this);toolScroll.setFillViewport(true);
+        detailPage.addView(toolScroll,new LinearLayout.LayoutParams(-1,0,1));
+        LinearLayout toolHost=column();toolScroll.addView(toolHost,new ScrollView.LayoutParams(-1,-2));
+        for(int i=0;i<tools.length;i++){tools[i]=panel(toolHost);tools[i].setVisibility(View.GONE);}
+        detailPage.setVisibility(View.GONE);
 
         LinearLayout bg=tools[0];bg.addView(text("Background",19,WHITE));
         bg.addView(button("Choose a photo",()->{
@@ -585,7 +837,7 @@ public class MainActivity extends Activity {
                     if(!canEdit())return;
                     background=null;solidColor=null;preset=0;elements=ElementLayout.defaults();
                     selectedElement=0;clockTypeface=null;clockFontName="Classic";sample=true;analog=AnalogDesign.defaults();
-                    designName="Untitled design";decorations.clear();selectedDecor=-1;lockMask=0;resetCrop();restoreEditorState();showPage(1);showTool(0);
+                    designName="Untitled design";decorations.clear();selectedDecor=-1;lockMask=0;resetCrop();quickTarget=0;restoreEditorState();showPage(1);
                 }).show();
         }));
         galleryItems=column();root.addView(galleryItems);
@@ -745,7 +997,7 @@ public class MainActivity extends Activity {
                         drawCentered(c,values[i],e.x,e.y,p);
                     }
                 }
-                if(toolIndex==2&&selectedDecor<0&&!elements[selectedElement].hidden&&!(analog.mode==AnalogDesign.ANALOG&&selectedElement<2)){
+                if(quickTarget>=0&&quickTarget<5&&selectedDecor<0&&!elements[selectedElement].hidden&&!(analog.mode==AnalogDesign.ANALOG&&selectedElement<2)){
                 ElementLayout.Element e=elements[selectedElement];
                 int hw=ElementLayout.halfWidth(selectedElement,e),hh=ElementLayout.halfHeight(selectedElement,e);
                 p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.5f);
@@ -756,9 +1008,13 @@ public class MainActivity extends Activity {
                 p.setPathEffect(null);p.setStyle(Paint.Style.FILL);
                 }
                 paintHands(c);
+                if(quickTarget>=5&&quickTarget<8&&analog.mode!=AnalogDesign.DIGITAL){
+                    p.setStyle(Paint.Style.STROKE);p.setColor(MINT);p.setStrokeWidth(1.5f);
+                    c.drawCircle(analog.cx,analog.cy,10,p);p.setStyle(Paint.Style.FILL);
+                }
                 if(analog.mode!=AnalogDesign.DIGITAL)postInvalidateDelayed(1000);
             }
-            if(toolIndex==2&&selectedDecor>=0&&selectedDecor<decorations.size()){
+            if(quickTarget>=10&&selectedDecor>=0&&selectedDecor<decorations.size()){
                 Decoration d=decorations.get(selectedDecor);
                 if(d.visible){RectF r=decorationBounds(d,p);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(2);
                     p.setColor(MINT);c.drawRect(r,p);p.setStyle(Paint.Style.FILL);}
@@ -783,7 +1039,7 @@ public class MainActivity extends Activity {
                         if(!d.visible||d.locked)continue;
                         RectF bounds=decorationBounds(d,new Paint(3));bounds.inset(-8,-8);
                         if(bounds.contains(x,y)){
-                            selectedDecor=i;showTool(2);face.invalidate();
+                            selectQuickTarget(10+i,false);face.invalidate();
                             dragDx=d.x-x;dragDy=d.y-y;dragging=true;draggingDecor=true;beginHistoryGesture();
                             getParent().requestDisallowInterceptTouchEvent(true);return true;
                         }
@@ -799,7 +1055,7 @@ public class MainActivity extends Activity {
                         if(d<distance){distance=d;best=i;}
                     }
                     if(best<0)return false;
-                    selectElement(best);showTool(2);
+                    selectQuickTarget(best,false);
                     dragDx=elements[best].x-x;dragDy=elements[best].y-y;
                     dragging=true;draggingDecor=false;beginHistoryGesture();getParent().requestDisallowInterceptTouchEvent(true);
                     return true;
@@ -834,7 +1090,7 @@ public class MainActivity extends Activity {
         AnalogDial.validateExact(selectedDial,generatedLayout,analog,generatedDigest);
     }
     private void invalidateGeneratedDesign(){
-        recordHistory();if(!historyGesture)refreshLayers();
+        recordHistory();if(!historyGesture)refreshLayers();syncQuickControls();
         if(quickPending)cancelQuick("Design changed. Tap Upload to watch again.");
         if(generatedSelected){
             generatedSelected=false;selectedDial=null;selectedDialId=0;
@@ -844,7 +1100,7 @@ public class MainActivity extends Activity {
             refreshInstall();
         }
     }
-    private void selectElement(int i){selectedDecor=-1;selectedElement=i;syncElementControls();}
+    private void selectElement(int i){selectedDecor=-1;selectedElement=i;quickTarget=i;syncElementControls();}
     private void changeElement(ElementLayout.Element e){
         if(!canEdit()||locked(selectedElement)||(analog.mode==AnalogDesign.ANALOG&&selectedElement<2)){syncElementControls();return;}
         e=ElementLayout.clamp(selectedElement,e);
@@ -873,7 +1129,7 @@ public class MainActivity extends Activity {
         elementInfo.setText(ElementLayout.NAMES[selectedElement]+" • X "+e.x+", Y "+e.y+" • "+e.scale+"% • "+(e.rgb==ElementLayout.ORIGINAL?"Original color":String.format(Locale.US,"#%06X",elementPreviewColor(selectedElement,e)&0xffffff))+
             (e.hidden?" • Hidden":"")+(fits||e.hidden?"":"\nMay be clipped by the circular display."));
         elementInfo.setTextColor(fits||e.hidden?MUTED:0xffffa060);
-        syncingControls=false;
+        syncingControls=false;syncQuickControls();
     }
     private void syncVisibility(){
         boolean before=syncingControls;syncingControls=true;
@@ -904,7 +1160,7 @@ public class MainActivity extends Activity {
             analogChanged(next);syncElementControls();
         }));
         root.addView(text("Edit element",19,WHITE));
-        root.addView(text("Select an element to move, resize, recolor or hide.",13,MUTED));
+        root.addView(text("For live position and size, tap a layer above to return to the canvas. Extra color and reset controls are below.",13,MUTED));
         for(int start=0;start<ElementLayout.COUNT;start+=3){
             LinearLayout line=new LinearLayout(this);root.addView(line);
             for(int i=start;i<Math.min(start+3,ElementLayout.COUNT);i++){
@@ -1004,7 +1260,7 @@ public class MainActivity extends Activity {
         analogPanel.addView(text("Analog hands",19,WHITE));
         LinearLayout handRow=new LinearLayout(this);analogPanel.addView(handRow);
         for(int i=0;i<3;i++){
-            final int n=i;handButtons[i]=compactButton(AnalogDesign.HANDS[i],()->{selectedHand=n;syncAnalogControls();});
+            final int n=i;handButtons[i]=compactButton(AnalogDesign.HANDS[i],()->{selectedHand=n;quickTarget=n+5;syncAnalogControls();});
             handRow.addView(handButtons[i],new LinearLayout.LayoutParams(0,dp(48),1));
         }
         analogInfo=text("",14,MINT);analogPanel.addView(analogInfo);
@@ -1025,13 +1281,6 @@ public class MainActivity extends Activity {
             for(int i=0;i<3;i++)next=next.hand(i,defaults.hand(i));
             analogChanged(next);
         }));
-        analogPanel.addView(button("Export hand assets (ZIP)",()->{
-            if(!canEdit())return;
-            Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.setType("application/zip");
-            intent.addCategory(Intent.CATEGORY_OPENABLE);intent.putExtra(Intent.EXTRA_TITLE,"aolon-analog-assets.zip");
-            startActivityForResult(intent,EXPORT_HANDS);
-        }));
-        analogPanel.addView(text("Exports transparent PNG hands and pivot metadata for development. This ZIP is not a watch face BIN.",13,MUTED));
         syncAnalogControls();
     }
     private void addMarkerControls(LinearLayout root){
@@ -1087,11 +1336,10 @@ public class MainActivity extends Activity {
             centerX.setProgress(analog.cx-193);centerY.setProgress(analog.cy-193);
             secondCheck.setChecked(analog.handSelected(selectedHand));
             analogInfo.setText(AnalogDesign.HANDS[selectedHand]+" • "+h.length+" px length • "+h.width+" px width • Pivot "+analog.cx+", "+analog.cy);
-            modeInfo.setText("466 × 466  •  "+AnalogDesign.MODES[analog.mode]+
-                (analog.mode==AnalogDesign.DIGITAL?"  •  Native compiler":"  •  Experimental"));
+            modeInfo.setText("466 × 466 • "+AnalogDesign.MODES[analog.mode]);
             if(analog.mode!=AnalogDesign.DIGITAL)refreshHandSprites();
             face.invalidate();refreshInstall();
-        }finally{syncingAnalog=false;}
+        }finally{syncingAnalog=false;syncQuickControls();}
     }
     private void writeHandAssets(Uri uri)throws IOException{
         AnalogDesign design=analog;
@@ -1475,7 +1723,11 @@ public class MainActivity extends Activity {
             quickButton.setEnabled(!quickPending&&!transferBusy());
             quickButton.setText("Upload to watch");
         }
-        if(cancelButton!=null)cancelButton.setVisibility(quickPending||transferBusy()?View.VISIBLE:View.GONE);
+        boolean active=quickPending||transferBusy();
+        if(cancelButton!=null)cancelButton.setVisibility(active?View.VISIBLE:View.GONE);
+        if(transferProgress!=null)transferProgress.setVisibility(active?View.VISIBLE:View.GONE);
+        if(transferView!=null)transferView.setVisibility(active?View.VISIBLE:View.GONE);
+        syncQuickControls();
         if(installDialButton!=null)installDialButton.setEnabled(
             !quickPending&&!transferBusy()&&(analog.mode==AnalogDesign.DIGITAL||generatedSelected)&&uploader==null&&gattReady&&probeStage==8&&dialCompatible&&dialQueryWritten&&
             selectedDial!=null&&selectedDial.length<=dialCapacity);
