@@ -36,6 +36,7 @@ public class MainActivity extends Activity {
     private long dialCapacity=0;
     private boolean dialCompatible=false, dialQueryWritten=false;
     private byte[] selectedDial, generatedDigest;
+    private byte[] preparedDial;
     private ElementLayout.Element[] generatedLayout;
     private Typeface clockTypeface=null;
     private String clockFontName="Classic";
@@ -65,7 +66,7 @@ public class MainActivity extends Activity {
     };
     private boolean scanning=false; private FaceView face; private Bitmap background; private TextView status, reportView;
     private ArrayAdapter<String> deviceRows; private int preset=0; private boolean sample=true;
-    private static final int PHOTO=10, SAVE=11, BT_PERMS=12, BT_ON=13, BIN=14, SELECT_DIAL=15, SAVE_CUSTOM=16, PICK_FONT=17, EXPORT_HANDS=18, PICK_LOGO=19;
+    private static final int PHOTO=10, SAVE=11, BT_PERMS=12, BT_ON=13, BIN=14, SELECT_DIAL=15, SAVE_CUSTOM=16, PICK_FONT=17, EXPORT_HANDS=18, PICK_LOGO=19, PICK_PREPARED=20;
     private final Runnable scanTimeout=()->stopScan(quickPending?"Select your GTR 3 below, or cancel and retry.":"Scan finished. Select your watch below.");
     private final Runnable gattTimeout=()->{ closeGatt(); setStatus("Connection timed out. Try closing the companion app first."); };
     private static final int FINISH_PAGE=4;
@@ -74,6 +75,8 @@ public class MainActivity extends Activity {
     private ScrollView pageScroll, watchScroll, toolScroll;
     private LinearLayout pageHeader, canvasPage, detailPage, transferFooter, bottomNav;
     private FaceView finishPreview;
+    private ImageView preparedPreview;
+    private TextView finishPreviewNote;
     private TextView finishName,finishDevice;
     private Button continueButton;
     private TextView detailTitle;
@@ -234,7 +237,7 @@ public class MainActivity extends Activity {
         cancelButton=button("Cancel",this::requestDisconnect);
         actions.addView(cancelButton,new LinearLayout.LayoutParams(dp(92),dp(48)));
         cancelButton.setVisibility(View.GONE);
-        continueButton=button("Continue editing",()->showPage(1));
+        continueButton=button("Continue editing",this::leaveFinish);
         buttonTone(continueButton,Color.TRANSPARENT);
         footer.addView(continueButton,new LinearLayout.LayoutParams(-1,dp(44)));
 
@@ -277,6 +280,13 @@ public class MainActivity extends Activity {
             Toast.makeText(this,"Finish or cancel the current upload first.",Toast.LENGTH_SHORT).show();return;
         }
         if(toolDialog!=null)toolDialog.dismiss();
+        if(index!=FINISH_PAGE&&preparedDial!=null){
+            if(selectedDial==preparedDial){selectedDial=null;selectedDialId=0;generatedSelected=false;
+                generatedDigest=null;generatedLayout=null;
+            }
+            if(selectedDialView!=null)selectedDialView.setText("No file selected.");
+            preparedDial=null;
+        }
         pageIndex=index;
         String[] titles={"My designs","Designer","My watch","Settings","Finish design"};
         for(int i=0;i<pages.length;i++){
@@ -299,7 +309,13 @@ public class MainActivity extends Activity {
         if(index==0)refreshGallery();
         if(index==1)showCanvas();
         if(index==FINISH_PAGE){
-            finishName.setText(designName+"  •  466 × 466  •  "+AnalogDesign.MODES[analog.mode]);
+            boolean imported=preparedDial!=null;
+            finishName.setText(imported?PreparedDial.NAME+"  •  466 × 466  •  Imported BIN":
+                designName+"  •  466 × 466  •  "+AnalogDesign.MODES[analog.mode]);
+            finishPreview.setVisibility(imported?View.GONE:View.VISIBLE);
+            preparedPreview.setVisibility(imported?View.VISIBLE:View.GONE);
+            finishPreviewNote.setText(imported?"Imported face · illustrative preview; live readings vary.":"Final preview · live data uses sample values where needed.");
+            continueButton.setText(imported?"Back to gallery":"Continue editing");
             updateSetupInfo();finishPreview.invalidate();
         }
         refreshInstall();updateWatchList();
@@ -430,6 +446,7 @@ public class MainActivity extends Activity {
         if(quickPending||transferBusy()){
             Toast.makeText(this,"Finish or cancel the current upload first.",Toast.LENGTH_SHORT).show();return;
         }
+        if(pageIndex==FINISH_PAGE){leaveFinish();return;}
         if(pageIndex!=1){showPage(1);return;}
         super.onBackPressed();
     }
@@ -1122,7 +1139,7 @@ public class MainActivity extends Activity {
     }
     private void buildFinish(LinearLayout root){
         LinearLayout heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);
-        heading.addView(iconButton("Back to designer",R.drawable.ic_studio_back,()->showPage(1)),
+        heading.addView(iconButton("Back",R.drawable.ic_studio_back,this::leaveFinish),
             new LinearLayout.LayoutParams(dp(44),dp(44)));
         LinearLayout title=column();heading.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         title.addView(text("Finish design",21,WHITE));
@@ -1131,11 +1148,49 @@ public class MainActivity extends Activity {
         root.addView(heading);
         finishPreview=new FaceView(true);
         root.addView(finishPreview,new LinearLayout.LayoutParams(-1,0,1));
-        root.addView(text("Final preview · live data uses sample values where needed.",12,MUTED));
+        preparedPreview=new ImageView(this);
+        preparedPreview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        preparedPreview.setImageResource(R.drawable.preview_charcoal_analog);
+        preparedPreview.setContentDescription("Charcoal Analog watch face preview");
+        preparedPreview.setVisibility(View.GONE);
+        root.addView(preparedPreview,new LinearLayout.LayoutParams(-1,0,1));
+        finishPreviewNote=text("Final preview · live data uses sample values where needed.",12,MUTED);
+        root.addView(finishPreviewNote);
         LinearLayout device=panel(root);
         device.addView(text("Aolon GTR 3",17,WHITE));
         finishDevice=text("",12,MINT);device.addView(finishDevice);
     }
+    private void leaveFinish(){showPage(preparedDial!=null?0:1);}
+    private void pickPreparedDial(){
+        if(!canEdit())return;
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");
+        i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,PICK_PREPARED);
+    }
+    private void loadPreparedDial(Uri uri)throws Exception{
+        if(!canEdit())return;
+        byte[] bytes;
+        try(InputStream in=getContentResolver().openInputStream(uri)){
+            if(in==null)throw new IOException("Cannot open BIN");
+            ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buffer=new byte[8192];int n;
+            while((n=in.read(buffer))!=-1){
+                if(n==0)continue;
+                if(out.size()+n>PreparedDial.LENGTH)throw new IOException("Not the supplied Charcoal Analog BIN");
+                out.write(buffer,0,n);
+            }
+            bytes=out.toByteArray();
+        }
+        PreparedDial.validate(bytes);
+        // Review the exact external bytes; do not change the current editable design.
+        preparedDial=bytes;selectedDial=null;selectedDialId=0;generatedSelected=false;
+        generatedDigest=null;generatedLayout=null;
+        selectedDialView.setText("Imported "+PreparedDial.NAME+" · SHA-256 verified");
+        showPage(FINISH_PAGE);
+        transferProgress.setProgress(0);
+        transferView.setText("The selected BIN will be uploaded unchanged after device checks.");
+        setStatus("Imported BIN verified. Tap Upload to watch.");
+        refreshInstall();
+    }
+    private boolean preparedSelected(){return preparedDial!=null&&selectedDial==preparedDial;}
     private void openFinish(){
         if(!canEdit())return;
         // Opening Finish is a review action only; no generation, scan or write.
@@ -1148,6 +1203,8 @@ public class MainActivity extends Activity {
     }
     private void buildGallery(LinearLayout root){
         root.addView(text("Design workspace",18,WHITE));
+        root.addView(button("Import ready-made BIN",this::pickPreparedDial));
+        root.addView(text("Currently accepts the supplied Charcoal Analog BIN only.",12,MUTED));
         root.addView(text("Save and reopen designs during this session. Designs are not stored after the app closes.",13,MUTED));
         root.addView(button("New design",()->{
             if(!canEdit())return;
@@ -1964,7 +2021,7 @@ public class MainActivity extends Activity {
         }finally{bmp.recycle();}
         return mask;
     }
-    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==BT_ON){if(result==RESULT_OK){if(quickPending)quickConnectOrScan();else startScan();}else if(quickPending)cancelQuick("Bluetooth was not enabled.");return;}if(result!=RESULT_OK||data==null||data.getData()==null){return;}Uri uri=data.getData();try{if(req==PICK_LOGO){importLogo(uri);return;}if(req==EXPORT_HANDS){if(canEdit())writeHandAssets(uri);return;}if(req==SAVE_CUSTOM){if(!generatedSelected||selectedDial==null)throw new IOException("Generate a custom dial first");validateCurrentDesign();try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("Cannot save");out.write(selectedDial);}Toast.makeText(this,"Custom BIN saved",Toast.LENGTH_LONG).show();return;}if(req==PICK_FONT){if(!transferBusy())importClockFont(uri);return;}if(req==SELECT_DIAL){if(!quickPending&&!transferBusy())loadDial(uri);return;}if(req==BIN){inspectBin(uri);return;}if(req==PHOTO){if(!canEdit()||locked(BG_LOCK))return;BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}if(o.outWidth<=0||o.outHeight<=0)throw new IOException("Unsupported image");o.inJustDecodeBounds=false;o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1024)o.inSampleSize*=2;try(InputStream in=getContentResolver().openInputStream(uri)){Bitmap b=BitmapFactory.decodeStream(in,null,o);if(b==null)throw new IOException("Unsupported image");background=b;solidColor=null;resetCrop();designEdited();}}else if(req==SAVE){try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null||!render().compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Unable to save");}Toast.makeText(this,"Background saved",Toast.LENGTH_LONG).show();}}catch(Exception e){Toast.makeText(this,"Image error: "+e.getMessage(),Toast.LENGTH_LONG).show();}}
+    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==BT_ON){if(result==RESULT_OK){if(quickPending)quickConnectOrScan();else startScan();}else if(quickPending)cancelQuick("Bluetooth was not enabled.");return;}if(result!=RESULT_OK||data==null||data.getData()==null){return;}Uri uri=data.getData();try{if(req==PICK_PREPARED){try{loadPreparedDial(uri);}catch(Exception e){Toast.makeText(this,"BIN rejected: "+e.getMessage(),Toast.LENGTH_LONG).show();}return;}if(req==PICK_LOGO){importLogo(uri);return;}if(req==EXPORT_HANDS){if(canEdit())writeHandAssets(uri);return;}if(req==SAVE_CUSTOM){if(!generatedSelected||selectedDial==null)throw new IOException("Generate a custom dial first");validateCurrentDesign();try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null)throw new IOException("Cannot save");out.write(selectedDial);}Toast.makeText(this,"Custom BIN saved",Toast.LENGTH_LONG).show();return;}if(req==PICK_FONT){if(!transferBusy())importClockFont(uri);return;}if(req==SELECT_DIAL){if(!quickPending&&!transferBusy())loadDial(uri);return;}if(req==BIN){inspectBin(uri);return;}if(req==PHOTO){if(!canEdit()||locked(BG_LOCK))return;BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}if(o.outWidth<=0||o.outHeight<=0)throw new IOException("Unsupported image");o.inJustDecodeBounds=false;o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1024)o.inSampleSize*=2;try(InputStream in=getContentResolver().openInputStream(uri)){Bitmap b=BitmapFactory.decodeStream(in,null,o);if(b==null)throw new IOException("Unsupported image");background=b;solidColor=null;resetCrop();designEdited();}}else if(req==SAVE){try(OutputStream out=getContentResolver().openOutputStream(uri)){if(out==null||!render().compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Unable to save");}Toast.makeText(this,"Background saved",Toast.LENGTH_LONG).show();}}catch(Exception e){Toast.makeText(this,"Image error: "+e.getMessage(),Toast.LENGTH_LONG).show();}}
     private void inspectBin(Uri uri){
         String result;
         try(InputStream in=getContentResolver().openInputStream(uri)){
@@ -2243,7 +2300,14 @@ public class MainActivity extends Activity {
     }
     private void requestQuickUpload(){
         if(pageIndex!=FINISH_PAGE||quickPending||transferBusy())return;
-        if(analog.mode!=AnalogDesign.DIGITAL&&!prefs().getBoolean("analogWarningAccepted",false)){
+        if(preparedDial!=null&&!prefs().getBoolean("charcoalWarningAccepted",false)){
+            new AlertDialog.Builder(this).setTitle("First upload of Charcoal Analog")
+                .setMessage("This independently generated face has passed local binary checks, but has not yet been tested on the physical watch. It replaces the downloadable dial. Keep your watch charged and the official app available for recovery.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,i)->{
+                    prefs().edit().putBoolean("charcoalWarningAccepted",true).apply();requestQuickUpload();
+                }).show();return;
+        }
+        if(preparedDial==null&&analog.mode!=AnalogDesign.DIGITAL&&!prefs().getBoolean("analogWarningAccepted",false)){
             new AlertDialog.Builder(this).setTitle("Experimental analog upload")
                 .setMessage("The analog format is inferred from compatible samples, but generated analog dials are not yet tested on your watch. Keep the watch charged and a working digital design available for recovery. Continue once to enable one-tap analog uploads.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,i)->{
@@ -2269,13 +2333,18 @@ public class MainActivity extends Activity {
     }
     private void quickGenerateAndConnect(){
         if(!quickPending)return;
-        setStatus("Generating your watch face…");
+        setStatus(preparedDial!=null?"Checking imported BIN…":"Generating your watch face…");
         // Let the status paint before the existing synchronous encoder runs.
         handler.post(()->{
             if(!quickPending)return;
-            generateCustomDial();
+            if(preparedDial!=null){
+                try{
+                    selectedDialId=PreparedDial.validate(preparedDial);
+                    selectedDial=preparedDial;generatedSelected=false;generatedDigest=null;generatedLayout=null;
+                }catch(Exception e){cancelQuick("BIN rejected: "+e.getMessage());return;}
+            }else generateCustomDial();
             if(!quickPending)return;
-            if(!generatedSelected||selectedDial==null){cancelQuick("Generation failed; check the layout and font.");return;}
+            if((!generatedSelected&&!preparedSelected())||selectedDial==null){cancelQuick("Generation or import failed.");return;}
             handler.removeCallbacks(quickTimeout);handler.postDelayed(quickTimeout,120000);
             quickConnectOrScan();
         });
@@ -2321,7 +2390,7 @@ public class MainActivity extends Activity {
             updateSetupInfo();
         }catch(Exception e){if(quickPending)cancelQuick("Unable to verify watch identity.");return;}
         if(!quickPending)return;
-        if(!generatedSelected||selectedDial==null||selectedDial.length>dialCapacity){
+        if((!generatedSelected&&!preparedSelected())||selectedDial==null||selectedDial.length>dialCapacity){
             cancelQuick("Generated dial is missing or too large.");return;
         }
         quickPending=false;handler.removeCallbacks(quickTimeout);
@@ -2405,7 +2474,7 @@ public class MainActivity extends Activity {
             }).show();
     }
     private void beginDialInstall(){
-        if(analog.mode!=AnalogDesign.DIGITAL&&!generatedSelected){setStatus("Generate an analog design first; nothing sent.");return;}
+        if(analog.mode!=AnalogDesign.DIGITAL&&!generatedSelected&&!preparedSelected()){setStatus("Generate an analog design first; nothing sent.");return;}
         if(!permitted()||gatt==null||!gattReady||probeStage!=8||!dialCompatible||!dialQueryWritten||negotiatedMtu!=247||
                 selectedDial==null||selectedDial.length>dialCapacity||uploader!=null)return;
         final BluetoothGatt session=gatt;
@@ -2415,7 +2484,7 @@ public class MainActivity extends Activity {
                 (data.getProperties()&BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)==0){
             setStatus("Required write channels missing; nothing sent.");return;
         }
-        try{if(generatedSelected)validateCurrentDesign();else DialTransfer.validateOriginal(selectedDial);}catch(Exception e){setStatus("File check failed; nothing sent: "+e.getMessage());return;}
+        try{if(preparedSelected())PreparedDial.validate(selectedDial);else if(generatedSelected)validateCurrentDesign();else DialTransfer.validateOriginal(selectedDial);}catch(Exception e){setStatus("File check failed; nothing sent: "+e.getMessage());return;}
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         uploader=new DialTransfer(selectedDial,negotiatedMtu,new DialTransfer.Host(){
             @Override public boolean write(boolean bulk,byte[] packet){
