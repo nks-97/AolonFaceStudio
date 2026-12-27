@@ -46,6 +46,31 @@ public final class ExtraDialSelfTest {
             if(mask==15&&mode==2)new DialTransferSelfTest.Mock(a,false,false,false).run();
             cases++;
         }
+        // The color picker updates just the chosen field, including custom HEX
+        // converted to RGB565. Check independent strips after recoloring.
+        AnalogDesign analog=AnalogDesign.defaults().mode(AnalogDesign.HYBRID);
+        ElementLayout.Element[] effective=AnalogDial.layout(ElementLayout.defaults(),analog);
+        byte[][] core=NativeDialSelfTest.masks(effective);
+        ExtraData.Item[] base=ExtraData.defaults();
+        for(int i=0;i<base.length;i++)base[i]=base[i].show(true);
+        byte[][] glyphs=masks(base);
+        byte[] original=ExtraDial.make(bg,effective,core,analog,base,glyphs);
+        int recolors=0;
+        for(int id=0;id<base.length;id++)for(int argb:new int[]{0xffffffff,0xff1234ab,0xff000000}){
+            ExtraData.Item[] d=base.clone();
+            d[id]=d[id].color(ElementLayout.rgb565(argb));
+            byte[] changed=ExtraDial.make(bg,effective,core,analog,d,glyphs);
+            ExtraDial.validateExact(changed,effective,analog,d,NativeDial.digest(changed));
+            for(int i=0;i<d.length;i++){
+                int n=8+i;
+                byte[] actual=Arrays.copyOfRange(changed,at(changed,n),at(changed,n+1));
+                byte[] expected=i==id?NativeDial.encodeStrip(ExtraData.width(d[i]),ExtraData.height(d[i]),14,glyphs[i],d[i].rgb,false):
+                    Arrays.copyOfRange(original,at(original,n),at(original,n+1));
+                check(Arrays.equals(actual,expected),"independent recolor");
+            }
+            recolors++;
+        }
+        System.out.println("PASS "+recolors+" independent RGB565 recolors, including black and custom HEX");
         System.out.println("PASS "+cases+" mode/visibility combinations; positions, glyphs, pointers, CRC, malformed metadata/PA rejection, corrected steps, simulated upload");
     }
 }

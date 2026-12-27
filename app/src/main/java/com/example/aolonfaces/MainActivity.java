@@ -84,7 +84,7 @@ public class MainActivity extends Activity {
     // The canvas never participates in either scrolling container.
     private int quickTarget=0;
     private boolean syncingQuick=false;
-    private Button targetButton, visibilityButton;
+    private Button targetButton, visibilityButton, quickColorButton;
     private final LinearLayout[] quickRows=new LinearLayout[3];
     private final SeekBar[] quickBars=new SeekBar[3];
     private final TextView[] quickLabels=new TextView[3],quickValues=new TextView[3];
@@ -112,7 +112,7 @@ public class MainActivity extends Activity {
     private final ArrayList<DesignSnapshot> sessionDesigns=new ArrayList<>();
     private ExtraData.Item[] extras=ExtraData.defaults();
     // In-memory snapshots only. Full persistent gallery is a later milestone.
-    private static final int MAX_DECOR=6, MAX_HISTORY=10;
+    private static final int MAX_DECOR=6, MAX_ICONS=8, MAX_HISTORY=10;
     // Fixed firmware layer order: background, marks, decorations, live readouts/hands.
     private static final int MARK_LOCK=8, BG_LOCK=9;
     private int lockMask=0, zoom=100, panX=0, panY=0, selectedDecor=-1;
@@ -124,14 +124,17 @@ public class MainActivity extends Activity {
     private boolean restoringHistory=false,historyGesture=false,gestureRecorded=false;
     private static final class Decoration {
         final String label; final Bitmap image;
-        final int x,y,size,color; final boolean visible,locked;
+        final int x,y,size,color; final boolean visible,locked,builtInIcon;
         Decoration(String label,Bitmap image,int x,int y,int size,int color,boolean visible,boolean locked){
+            this(label,image,x,y,size,color,visible,locked,false);
+        }
+        Decoration(String label,Bitmap image,int x,int y,int size,int color,boolean visible,boolean locked,boolean builtInIcon){
             this.label=label;this.image=image;this.x=LayerGeometry.clamp(x,0,466);this.y=LayerGeometry.clamp(y,0,466);
             this.size=LayerGeometry.clamp(size,image==null?8:16,image==null?100:466);
-            this.color=color;this.visible=visible;this.locked=locked;
+            this.color=color;this.visible=visible;this.locked=locked;this.builtInIcon=builtInIcon;
         }
         Decoration change(String label,int x,int y,int size,int color,boolean visible,boolean locked){
-            return new Decoration(label,image,x,y,size,color,visible,locked);
+            return new Decoration(label,image,x,y,size,color,visible,locked,builtInIcon);
         }
         Decoration position(int x,int y){return change(label,x,y,size,color,visible,locked);}
     }
@@ -519,6 +522,9 @@ public class MainActivity extends Activity {
         selection.addView(targetButton,new LinearLayout.LayoutParams(0,dp(44),1));
         visibilityButton=iconButton("Hide",R.drawable.ic_studio_eye,this::quickToggle);
         selection.addView(visibilityButton,new LinearLayout.LayoutParams(dp(52),dp(44)));
+        quickColorButton=iconButton("Selected layer color",R.drawable.ic_studio_styles,()->pickTargetColor(quickTarget));
+        quickColorButton.setVisibility(View.GONE);
+        selection.addView(quickColorButton,new LinearLayout.LayoutParams(dp(44),dp(44)));
         selection.addView(iconButton("More",R.drawable.ic_studio_more,this::quickProperties),new LinearLayout.LayoutParams(dp(56),dp(44)));
         for(int i=0;i<3;i++){
             final int axis=i;LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
@@ -570,6 +576,12 @@ public class MainActivity extends Activity {
             visibilityButton.setContentDescription(targetVisible(n)?"Hide selected layer":"Show selected layer");
             if(android.os.Build.VERSION.SDK_INT>=26)visibilityButton.setTooltipText(visibilityButton.getContentDescription());
             setIcon(visibilityButton,targetVisible(n)?R.drawable.ic_studio_eye:R.drawable.ic_studio_eye_off,WHITE,true);visibilityButton.setEnabled(enabled);
+            if(quickColorButton!=null){
+                boolean colorable=colorTarget(n);
+                quickColorButton.setVisibility(colorable?View.VISIBLE:View.GONE);
+                quickColorButton.setEnabled(colorable&&enabled);
+                if(colorable)setIcon(quickColorButton,R.drawable.ic_studio_styles,MINT,true);
+            }
             if(extraTarget(n)){
                 int id=n-ExtraData.TARGET;ExtraData.Item e=extras[id];
                 int w=ExtraData.halfWidth(id,e),h=ExtraData.halfHeight(e);
@@ -774,6 +786,48 @@ public class MainActivity extends Activity {
         if(!canEdit()||extras[id].locked)return;
         extras[id]=ExtraData.clamp(id,next);designEdited();
     }
+    private boolean colorTarget(int n){
+        return targetAvailable(n)&&(extraTarget(n)||n<5||
+            (n>=10&&decorations.get(n-10).builtInIcon));
+    }
+    private int targetColor(int n){
+        if(extraTarget(n))return ExtraData.color(extras[n-ExtraData.TARGET]);
+        if(n<5)return elementPreviewColor(n,elements[n]);
+        return decorations.get(n-10).color;
+    }
+    private void applyTargetColor(int n,int color){
+        if(!canEdit()||!colorTarget(n)||targetLocked(n))return;
+        if(extraTarget(n)){
+            int id=n-ExtraData.TARGET;
+            changeExtra(id,extras[id].color(ElementLayout.rgb565(color)));
+        }else if(n<5){
+            selectElement(n);changeElement(elements[n].color(ElementLayout.rgb565(color)));
+        }else{
+            int id=n-10;Decoration d=decorations.get(id);
+            decorations.set(id,d.change(d.label,d.x,d.y,d.size,color,d.visible,d.locked));designEdited();
+        }
+    }
+    private void pickTargetColor(int n){
+        if(!canEdit()||!colorTarget(n)||targetLocked(n))return;
+        int current=targetColor(n);
+        String[] labels={"White","Black","Red","Orange","Yellow","Green","Cyan","Blue","Purple","Pink","Mint","Gold","Custom HEX…"};
+        int[] colors={0xffffffff,0xff000000,0xffff4040,0xffff9900,0xffffe044,0xff00db60,0xff00bfff,0xff478cff,0xffaa70ff,0xffff70bd,0xff79e2ca,0xffe6d7b5};
+        LinearLayout content=column();content.setPadding(dp(12),dp(4),dp(12),dp(8));
+        content.addView(text(String.format(Locale.US,"Current color: #%06X",current&0xffffff),13,MUTED));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(targetName(n)+" color").setView(content).setNegativeButton("Cancel",null).create();
+        for(int i=0;i<colors.length;i+=3){
+            LinearLayout row=new LinearLayout(this);content.addView(row);
+            for(int k=i;k<Math.min(i+3,colors.length);k++){
+                final int c=colors[k];
+                Button b=compactButton(labels[k],()->{dialog.dismiss();applyTargetColor(n,c);});
+                buttonTone(b,c);
+                b.setTextColor(Color.luminance(c)>.35?Color.BLACK:Color.WHITE);
+                row.addView(b,new LinearLayout.LayoutParams(0,dp(44),1));
+            }
+        }
+        content.addView(button("Custom HEX color",()->{dialog.dismiss();askHex(current,c->applyTargetColor(n,c));}));
+        dialog.show();
+    }
     private void extraProperties(int id){
         if(!canEdit()||extras[id].locked){showTool(2);return;}
         String[] options={"White","Amber","Cyan","Mint","Red","Custom HEX…","Reset position and size","All layers"};
@@ -799,12 +853,13 @@ public class MainActivity extends Activity {
     }
     private void addLayerControls(LinearLayout root){
         root.addView(text("Layers",19,WHITE));
-        root.addView(text("Live elements keep their verified watch order. Text and PNG layers can be reordered above the dial marks, below live elements. Lock protects edits; clock mode still controls availability.",13,MUTED));
+        root.addView(text("Live values keep their watch order. Icons, text and PNGs are independent decorative layers below live values. Select the palette icon to change a value or icon color.",13,MUTED));
         root.addView(button("+ Live element",this::addLiveElement));
         root.addView(text("Live data uses watch firmware; preview health values are examples. Battery is a numeric percentage. Digital seconds is experimental.",12,MUTED));
         LinearLayout add=new LinearLayout(this);root.addView(add);
         add.addView(button("+ Text",()->editDecoration(-1)),new LinearLayout.LayoutParams(0,-2,1));
         add.addView(button("+ PNG",this::pickLogo),new LinearLayout.LayoutParams(0,-2,1));
+        add.addView(button("+ Icon",this::pickFaceIcon),new LinearLayout.LayoutParams(0,-2,1));
         layerRows=column();root.addView(layerRows);refreshLayers();
     }
     private LinearLayout layerRow(String label,Runnable edit){
@@ -816,8 +871,13 @@ public class MainActivity extends Activity {
         Button b=compactButton(label,action);b.setEnabled(enabled);
         row.addView(b,new LinearLayout.LayoutParams(dp(72),dp(48)));
     }
+    private void layerColorAction(LinearLayout row,int n,boolean enabled){
+        Button b=iconButton(targetName(n)+" color",R.drawable.ic_studio_styles,()->pickTargetColor(n));
+        b.setEnabled(enabled);row.addView(b,new LinearLayout.LayoutParams(dp(44),dp(48)));
+    }
     private void liveLayer(String label,int bit,Runnable edit,boolean available,boolean visible,Runnable toggle){
         LinearLayout row=layerRow((available?"":"[Mode] ")+label,()->{if(available)edit.run();});
+        if(bit<5)layerColorAction(row,bit,available&&!locked(bit));
         if(toggle!=null)layerAction(row,visible?"Hide":"Show",toggle,available&&!locked(bit));
         layerAction(row,locked(bit)?"Unlock":"Lock",()->toggleLock(bit),true);
     }
@@ -840,16 +900,18 @@ public class MainActivity extends Activity {
         for(int i=0;i<ExtraData.COUNT;i++){
             final int id=i;ExtraData.Item item=extras[id];
             LinearLayout row=layerRow(ExtraData.NAMES[id],()->selectQuickTarget(ExtraData.TARGET+id,true));
+            layerColorAction(row,ExtraData.TARGET+id,!item.locked);
             layerAction(row,item.visible?"Hide":"Show",()->changeExtra(id,extras[id].show(!extras[id].visible)),!item.locked);
             layerAction(row,item.locked?"Unlock":"Lock",()->{
                 if(!canEdit())return;extras[id]=extras[id].lock(!extras[id].locked);designEdited();
             },true);
         }
         layerRows.addView(text("Decorations · top to bottom",12,MUTED));
-        if(decorations.isEmpty())layerRows.addView(text("Add text or a transparent PNG.",12,MUTED));
+        if(decorations.isEmpty())layerRows.addView(text("Add a built-in icon, text or a transparent PNG.",12,MUTED));
         for(int i=decorations.size()-1;i>=0;i--){
             final int n=i;Decoration d=decorations.get(i);
             LinearLayout row=layerRow((d.visible?"":"[Hidden] ")+d.label,()->selectQuickTarget(10+n,true));
+            if(d.builtInIcon)layerColorAction(row,10+n,!d.locked);
             layerAction(row,d.visible?"Hide":"Show",()->{
                 if(!canEdit()||d.locked)return;decorations.set(n,d.change(d.label,d.x,d.y,d.size,d.color,!d.visible,d.locked));designEdited();
             },!d.locked);
@@ -876,34 +938,65 @@ public class MainActivity extends Activity {
         int to=n+delta;if(to<0||to>=decorations.size()||decorations.get(to).locked)return;
         if(LayerGeometry.move(decorations,n,delta)){selectedDecor=to;quickTarget=10+to;designEdited();}
     }
+    private int decorationCount(boolean icons){
+        int count=0;for(Decoration d:decorations)if(d.builtInIcon==icons)count++;
+        return count;
+    }
+    private void pickFaceIcon(){
+        if(!canEdit())return;
+        if(decorationCount(true)>=MAX_ICONS){Toast.makeText(this,"Up to eight built-in icons.",Toast.LENGTH_SHORT).show();return;}
+        String[] labels={"Battery icon","Heart rate icon","Calories icon","Steps icon","Seconds icon","Charging icon","Percent symbol"};
+        int[] ids={R.drawable.ic_face_battery,R.drawable.ic_face_heart,R.drawable.ic_face_flame,
+            R.drawable.ic_face_steps,R.drawable.ic_face_seconds,R.drawable.ic_face_lightning,R.drawable.ic_face_percent};
+        LinearLayout body=column();body.setPadding(dp(8),dp(4),dp(8),dp(4));
+        ScrollView scroll=new ScrollView(this);scroll.addView(body);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Add independent icon").setView(scroll)
+            .setNegativeButton("Cancel",null).create();
+        for(int i=0;i<labels.length;i++){
+            final int n=i;
+            Button b=button(labels[i],()->{dialog.dismiss();addFaceIcon(labels[n],ids[n]);});
+            setIcon(b,ids[i],MINT,false);b.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
+            body.addView(b,new LinearLayout.LayoutParams(-1,dp(48)));
+        }
+        dialog.show();
+    }
+    private void addFaceIcon(String label,int resource){
+        if(!canEdit()||decorationCount(true)>=MAX_ICONS)return;
+        Bitmap bitmap=Bitmap.createBitmap(192,192,Bitmap.Config.ARGB_8888);
+        bitmap.setDensity(Bitmap.DENSITY_NONE);
+        android.graphics.drawable.Drawable icon=getDrawable(resource).mutate();
+        icon.setBounds(0,0,192,192);icon.draw(new Canvas(bitmap));
+        decorations.add(new Decoration(label,bitmap,233,100,32,Color.WHITE,true,false,true));
+        selectQuickTarget(10+decorations.size()-1,true);designEdited();
+    }
     private void editDecoration(int index){
         if(!canEdit())return;
-        if(index<0&&decorations.size()>=MAX_DECOR){Toast.makeText(this,"Maximum six decorations.",Toast.LENGTH_SHORT).show();return;}
+        if(index<0&&decorationCount(false)>=MAX_DECOR){Toast.makeText(this,"Maximum six decorations.",Toast.LENGTH_SHORT).show();return;}
         Decoration d=index<0?new Decoration("Your text",null,233,100,32,0xffffffff,true,false):decorations.get(index);
         if(d.locked){Toast.makeText(this,"Unlock this layer first.",Toast.LENGTH_SHORT).show();return;}
         LinearLayout fields=column();
         EditText label=field(fields,d.image==null?"Text":"Layer name",d.label,false);
         EditText x=field(fields,"X center (0–466)",""+d.x,true),y=field(fields,"Y center (0–466)",""+d.y,true);
         EditText size=field(fields,d.image==null?"Text size (8–100 px)":"Longest side (16–466 px)",""+d.size,true);
-        EditText color=d.image==null?field(fields,"HEX color",String.format(Locale.US,"#%06X",d.color&0xffffff),false):null;
+        EditText color=d.image==null||d.builtInIcon?field(fields,"HEX color",String.format(Locale.US,"#%06X",d.color&0xffffff),false):null;
         fieldsDialog(index<0?"Add text":"Edit layer",fields,()->{
             String name=label.getText().toString().trim();
             if(name.isEmpty()||name.length()>60)throw new IllegalArgumentException("Use 1–60 characters");
             int nx=readInt(x,0,466),ny=readInt(y,0,466),ns=readInt(size,d.image==null?8:16,d.image==null?100:466);
             int nc=color==null?d.color:LayerGeometry.color(color.getText().toString());
             Decoration next=d.change(name,nx,ny,ns,nc,d.visible,d.locked);
-            if(index<0){if(decorations.size()>=MAX_DECOR)return;decorations.add(next);selectedDecor=decorations.size()-1;}
+            if(index<0){if(decorationCount(false)>=MAX_DECOR)return;decorations.add(next);selectedDecor=decorations.size()-1;}
             else{if(decorations.get(index).locked)return;decorations.set(index,next);selectedDecor=index;}
             quickTarget=10+selectedDecor;designEdited();showCanvas();
         });
     }
     private void pickLogo(){
-        if(!canEdit()||decorations.size()>=MAX_DECOR){Toast.makeText(this,"Up to six decorations.",Toast.LENGTH_SHORT).show();return;}
+        if(!canEdit()||decorationCount(false)>=MAX_DECOR){Toast.makeText(this,"Up to six decorations.",Toast.LENGTH_SHORT).show();return;}
         Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("image/png");i.addCategory(Intent.CATEGORY_OPENABLE);
         startActivityForResult(i,PICK_LOGO);
     }
     private void importLogo(Uri uri)throws IOException{
-        if(!canEdit()||decorations.size()>=MAX_DECOR)return;
+        if(!canEdit()||decorationCount(false)>=MAX_DECOR)return;
         BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;
         try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}
         if(o.outWidth<=0||o.outHeight<=0)throw new IOException("Invalid PNG");
@@ -930,8 +1023,12 @@ public class MainActivity extends Activity {
         p.setTextAlign(Paint.Align.CENTER);
         for(Decoration d:decorations){
             if(!d.visible)continue;RectF r=decorationBounds(d,p);
-            if(d.image!=null)c.drawBitmap(d.image,null,r,p);
-            else{p.setColor(d.color);c.drawText(d.label,d.x,d.y-(p.ascent()+p.descent())/2,p);}
+            if(d.image!=null){
+                p.setColor(Color.WHITE);
+                if(d.builtInIcon)p.setColorFilter(new PorterDuffColorFilter(d.color,PorterDuff.Mode.SRC_IN));
+                c.drawBitmap(d.image,null,r,p);
+                p.setColorFilter(null);
+            }else{p.setColor(d.color);c.drawText(d.label,d.x,d.y-(p.ascent()+p.descent())/2,p);}
         }
     }
 
